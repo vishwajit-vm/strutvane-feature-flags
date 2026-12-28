@@ -117,7 +117,7 @@ export const PROBLEMS: Readonly<Record<FeatureFlagsErrorCode, FeatureFlagsProble
 export const ISSUE_MESSAGES: Readonly<Record<string, string>> = Object.freeze({
   required: 'The :attribute is required.',
   invalid_type: 'The :attribute has the wrong type.',
-  unknown_key: 'Only the documented fields are accepted (scope, id and value).',
+  unknown_key: 'Only the documented fields are accepted (scope, id, value and locked).',
   too_long: 'The :attribute may have at most :max characters.',
   invalid_scope: 'The scope must be one of global, plan, tenant or user.',
   scope_not_available: 'This scope is not available in this app.',
@@ -125,6 +125,8 @@ export const ISSUE_MESSAGES: Readonly<Record<string, string>> = Object.freeze({
   id_not_allowed: 'This scope takes no id.',
   invalid_value: 'The value must be one this flag accepts.',
   plan_not_allowed: 'This plan is not one of the plans this app allows.',
+  locked_not_allowed: 'Only a global override can be locked.',
+  not_tenant_overridable: 'This flag is not declared tenantOverridable: a team cannot override it.',
 })
 
 /** The most issues one problem carries. */

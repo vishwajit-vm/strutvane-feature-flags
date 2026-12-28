@@ -8,7 +8,7 @@ import { app } from '@strutvane/framework'
 import type { BooleanFlag, Flag, FlagValueOf, VariantFlag } from './define.ts'
 import { FeatureFlagsError } from './errors.ts'
 import type { FeatureScope, OverrideTarget } from './scope.ts'
-import type { FeatureFlags, SetResult, WriteOptions } from './service.ts'
+import type { FeatureFlags, SetOptions, SetResult, WriteOptions } from './service.ts'
 import { FeatureFlagsToken } from './tokens.ts'
 import type { Explained, ScopedFeatures } from './view.ts'
 
@@ -59,7 +59,7 @@ export const Feature: {
     flag: F,
     target: OverrideTarget,
     value: FlagValueOf<F>,
-    options?: WriteOptions,
+    options?: SetOptions,
   ): Promise<SetResult>
   forget(flag: Flag | string, target: OverrideTarget, options?: WriteOptions): Promise<boolean>
 } = Object.freeze({
@@ -79,7 +79,7 @@ export const Feature: {
     flag: F,
     target: OverrideTarget,
     value: FlagValueOf<F>,
-    options?: WriteOptions,
+    options?: SetOptions,
   ) => features().set(flag, target, value, options),
   forget: (flag: Flag | string, target: OverrideTarget, options?: WriteOptions) =>
     features().forget(flag, target, options),

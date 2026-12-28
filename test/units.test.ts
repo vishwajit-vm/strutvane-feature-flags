@@ -3,6 +3,7 @@
  * settings, scopes, the registry, the parsers (fuzzed), the memory store, views, the throttle and
  * the event helper.
  */
+import { uuidv7 } from '@strutvane/framework/core'
 import fc from 'fast-check'
 import { describe, expect, it } from 'vitest'
 import { accepts, decodeValue, defineFlag, encodeValue } from '../src/define.ts'
@@ -19,7 +20,7 @@ import {
 } from '../src/http/query.ts'
 import { flagView, overrideView } from '../src/http/views.ts'
 import { FEATURE_FLAGS_MESSAGES } from '../src/messages.ts'
-import { isFlagName } from '../src/names.ts'
+import { isFlagName, OVERRIDE_ID } from '../src/names.ts'
 import { FlagRegistry, MAX_FLAGS } from '../src/registry.ts'
 import { BUCKETS, bucketOf, rolloutValue } from '../src/rollout.ts'
 import { checkScope, checkTarget } from '../src/scope.ts'
@@ -307,10 +308,11 @@ describe('query and body parsers', () => {
       cursor: 'a',
       limit: 5,
     })
-    expect(parseOverrideQuery(new URLSearchParams('flag=a&scope=plan&cursor=9'))).toEqual({
+    const id = uuidv7()
+    expect(parseOverrideQuery(new URLSearchParams(`flag=a&scope=plan&cursor=${id}`))).toEqual({
       flag: 'a',
       scope: 'plan',
-      cursor: 9,
+      cursor: id,
       limit: 50,
     })
     expect(parseTargetQuery(new URLSearchParams('scope=user&id=4'))).toEqual({
@@ -322,8 +324,11 @@ describe('query and body parsers', () => {
     expect(() => parseNoQuery(new URLSearchParams('a=1'))).toThrow(/no query parameters/)
     expect(() => parseOverrideQuery(new URLSearchParams('cursor=0'))).toThrow(/next_cursor/)
     expect(() => parseOverrideQuery(new URLSearchParams('scope=team'))).toThrow(/scope must be/)
-    expect(overrideIdParam('12')).toBe(12)
-    expect(overrideIdParam('012')).toBeUndefined()
+    expect(overrideIdParam(id)).toBe(id)
+    // Only the generator's exact spelling: no integers, no upper case, no other UUID versions.
+    expect(overrideIdParam('12')).toBeUndefined()
+    expect(overrideIdParam(id.toUpperCase())).toBeUndefined()
+    expect(overrideIdParam('01937e2a-0000-4000-8000-00000000000a')).toBeUndefined()
   })
 
   it('fuzz: query parsers either parse or throw invalid_query, never anything else', () => {
@@ -361,7 +366,22 @@ describe('query and body parsers', () => {
       scope: 'user',
       id: '5',
       value: true,
+      locked: undefined,
     })
+    expect(parseOverrideBody({ scope: 'global', value: false, locked: true }).locked).toBe(true)
+    expect(parseOverrideBody({ scope: 'global', value: false, locked: false }).locked).toBe(false)
+    // Only a global override can be locked, and locked is a boolean.
+    for (const body of [
+      { scope: 'tenant', value: false, locked: true },
+      { scope: 'global', value: false, locked: 'yes' },
+      { scope: 'global', value: false, locked: null },
+    ])
+      expect(() => parseOverrideBody(body)).toThrow(FeatureFlagsError)
+    try {
+      parseOverrideBody({ scope: 'plan', id: 'pro', value: true, locked: true })
+    } catch (error) {
+      expect((error as FeatureFlagsError).issues.map((i) => i.code)).toEqual(['locked_not_allowed'])
+    }
     expect(parseOverrideBody({ scope: 'global', id: null, value: 'x' }).id).toBeUndefined()
     expect(() => parseOverrideBody({ scope: 'user', id: 1.5, value: true })).toThrow(
       FeatureFlagsError,
@@ -399,31 +419,50 @@ describe('query and body parsers', () => {
 
 describe('memory store', () => {
   it('keeps one override per key, tenants apart, and pages newest first', async () => {
-    const store = new MemoryFeatureStore(() => 0)
+    const store = new MemoryFeatureStore({ now: () => 0, ids: uuidv7 })
     const a = { table: 'tenant', tenant: TENANT_A } as const
     const b = { table: 'tenant', tenant: TENANT_A.replace('a', 'b') } as const
-    expect((await store.set(a, 'f', 'tenant', '', 'true')).previous).toBeUndefined()
-    expect((await store.set(a, 'f', 'tenant', '', 'false')).previous).toBe('true')
-    await store.set(a, 'f', 'user', '1', 'true')
-    await store.set(a, 'g', 'user', '2', 'true')
+    const first = await store.set(a, 'f', 'tenant', '', 'true', false)
+    expect(first.previous).toBeUndefined()
+    expect(first.record.id).toMatch(OVERRIDE_ID)
+    expect((await store.set(a, 'f', 'tenant', '', 'false', false)).previous).toBe('true')
+    // The same value again: nothing changes.
+    expect((await store.set(a, 'f', 'tenant', '', 'false', false)).changed).toBe(false)
+    // Tenant rows are never locked.
+    expect((await store.set(a, 'f', 'tenant', '', 'false', true)).record.locked).toBe(false)
+    await store.set(a, 'f', 'user', '1', 'true', false)
+    await store.set(a, 'g', 'user', '2', 'true', false)
     expect(await store.load(b, { flags: ['f'] })).toEqual([])
     expect((await store.load(a, { flags: ['f'], user: '1' })).length).toBe(2)
+    // Exact ids: user 'A1' is not user 'a1'.
+    await store.set(a, 'f', 'user', 'A1', 'true', false)
+    expect((await store.load(a, { flags: ['f'], user: 'a1' })).length).toBe(1)
+    expect(await store.remove(a, 'f', 'user', 'a1')).toBeUndefined()
+    expect(await store.remove(a, 'f', 'user', 'A1')).toBe('true')
     expect(
       (await store.load({ table: 'tenant', tenant: TENANT_A.toUpperCase() }, { flags: ['f'] }))
         .length,
     ).toBe(1)
     const page = await store.list(a, { limit: 2 })
     expect(page.data.map((r) => r.flag)).toEqual(['g', 'f'])
-    expect(page.next).toBe(2)
+    expect(page.next).toBe(page.data[1]?.id)
     expect((await store.list(a, { limit: 2, cursor: page.next })).data.length).toBe(1)
-    expect(await store.find(b, 1)).toBeUndefined()
+    expect(await store.find(b, first.record.id)).toBeUndefined()
+    expect(await store.find(a, first.record.id)).toMatchObject({ flag: 'f', scope: 'tenant' })
     expect(await store.remove(a, 'f', 'user', '1')).toBe('true')
     expect(await store.remove(a, 'f', 'user', '1')).toBeUndefined()
     expect(await store.purge(a, (flag) => flag === 'g')).toBe(1)
     const global = { table: 'global' } as const
-    await store.set(global, 'f', 'plan', 'pro', 'true')
+    await store.set(global, 'f', 'plan', 'pro', 'true', false)
     expect(await store.load(global, { flags: ['f'] })).toEqual([])
     expect((await store.load(global, { flags: ['f'], plan: 'pro' })).length).toBe(1)
+    const locked = await store.set(global, 'f', 'global', '', 'false', true)
+    expect(locked.record.locked).toBe(true)
+    // Changing only the lock is a change.
+    expect((await store.set(global, 'f', 'global', '', 'false', false)).changed).toBe(true)
+    expect([...(await store.latest(global, ['f', 'none']))]).toEqual([
+      ['f', '1970-01-01T00:00:00.000Z'],
+    ])
   })
 })
 
@@ -434,28 +473,47 @@ describe('views, screens, messages, throttle, events, errors', () => {
       default: 'a',
       rollout: { by: 'user', weights: { b: 12.5 } },
     })
-    expect(flagView(v).rollout).toEqual({ by: 'user', weights: { b: 12.5 } })
-    const registry = new FlagRegistry([v])
+    const at = '2026-12-28T10:00:00.000Z'
+    expect(flagView(v, at)).toMatchObject({
+      rollout: { by: 'user', weights: { b: 12.5 } },
+      tenantOverridable: false,
+      updatedAt: at,
+    })
+    expect(JSON.stringify(flagView(v, at))).not.toContain('salt')
+    const open = defineFlag('open', { default: false, tenantOverridable: true })
+    const registry = new FlagRegistry([v, open])
     const base = {
-      id: 1,
+      id: uuidv7(),
       flag: 'v',
       scope: 'global' as const,
       scopeId: '',
+      locked: false,
       createdAt: null,
       updatedAt: null,
     }
-    expect(overrideView({ ...base, value: 'b' }, registry)).toMatchObject({
+    const platform = { tenantTable: false }
+    expect(overrideView({ ...base, value: 'b' }, registry, platform)).toMatchObject({
       value: 'b',
       stale: false,
+      locked: false,
       scopeId: null,
     })
-    expect(overrideView({ ...base, value: 'z' }, registry)).toMatchObject({
+    expect(overrideView({ ...base, value: 'z' }, registry, platform)).toMatchObject({
       value: 'z',
       stale: true,
     })
-    expect(overrideView({ ...base, flag: 'gone', value: 'true' }, registry)).toMatchObject({
-      stale: true,
-    })
+    expect(
+      overrideView({ ...base, flag: 'gone', value: 'true' }, registry, platform),
+    ).toMatchObject({ stale: true })
+    // A tenant row of a flag a tenant may not override is ignored, so it shows as stale.
+    const tenantRow = { ...base, scope: 'tenant' as const }
+    expect(overrideView({ ...tenantRow, value: 'b' }, registry, { tenantTable: true }).stale).toBe(
+      true,
+    )
+    expect(
+      overrideView({ ...tenantRow, flag: 'open', value: 'true' }, registry, { tenantTable: true })
+        .stale,
+    ).toBe(false)
   })
 
   it('registers screens with catalog keys that all exist', () => {
@@ -483,30 +541,44 @@ describe('views, screens, messages, throttle, events, errors', () => {
     expect(throttle.allow('k')).toBe(true)
   })
 
-  it('logs failing listeners and a failing bus, never throws', async () => {
+  it('logs every change, and failing listeners and a failing bus, never throws', async () => {
     const logger = new MemoryLogger()
-    const payload = { flags: ['x'], removed: 1 }
-    await emit(undefined, logger, 'feature_flags.purged', payload)
+    const payload = { eventId: uuidv7(), flags: ['x'], removed: 1, tenantId: null }
+    await emit({ bus: undefined, logger }, 'feature_flags.purged', payload)
     await emit(
-      { emit: async () => ({ errors: [new Error('listener')], delivered: 1 }) } as never,
-      logger,
+      {
+        bus: { emit: async () => ({ errors: [new Error('listener')], delivered: 1 }) } as never,
+        logger,
+      },
       'feature_flags.purged',
       payload,
     )
     await emit(
       {
-        emit: async () => {
-          throw new TypeError('bus')
-        },
-      } as never,
-      logger,
+        bus: {
+          emit: async () => {
+            throw new TypeError('bus')
+          },
+        } as never,
+        logger,
+      },
       'feature_flags.purged',
       payload,
     )
-    expect(logger.entries.map((e) => [e.message, e.fields?.['error']])).toEqual([
-      ['feature-flags: an event listener failed', 'Error'],
-      ['feature-flags: an event could not be emitted', 'TypeError'],
+    expect(logger.entries.map((e) => [e.level, e.message, e.fields?.['error']])).toEqual([
+      ['info', 'feature-flags: overrides were purged', undefined],
+      ['info', 'feature-flags: overrides were purged', undefined],
+      ['warn', 'feature-flags: an event listener failed', 'Error'],
+      ['info', 'feature-flags: overrides were purged', undefined],
+      ['warn', 'feature-flags: an event could not be emitted', 'TypeError'],
     ])
+    expect(logger.entries[0]?.fields).toEqual({
+      eventId: payload.eventId,
+      tenantId: null,
+      actorId: null,
+      flags: ['x'],
+      removed: 1,
+    })
   })
 
   it('recognises tenant and unique errors by name and code, and fills issue messages', () => {

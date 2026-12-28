@@ -28,14 +28,21 @@ export type Place =
  * (`true` / `false` or a variant name).
  *
  * @example
- * const record: OverrideRecord = { id: 1, flag: 'new-checkout', scope: 'user', scopeId: '42', value: 'true', createdAt: null, updatedAt: null }
+ * const record: OverrideRecord = { id: '0193…', flag: 'new-checkout', scope: 'user', scopeId: '42', value: 'true', locked: false, createdAt: null, updatedAt: null }
  */
 export interface OverrideRecord {
-  readonly id: number
+  /**
+   * A UUIDv7 from the framework's `IdGenerator` (RFC-0034 §6): it appears in URLs, and an
+   * auto-increment id would leak how many overrides other tenants hold. Time-ordered, so "newest
+   * first" is "highest id first".
+   */
+  readonly id: string
   readonly flag: string
   readonly scope: OverrideScope
   readonly scopeId: string
   readonly value: string
+  /** A locked global override wins over every other source (the kill switch). Global rows only. */
+  readonly locked: boolean
   /** ISO 8601, or `null` when the engine didn't keep one. */
   readonly createdAt: string | null
   readonly updatedAt: string | null
@@ -63,7 +70,7 @@ export interface LoadKeys {
 export interface OverrideListQuery {
   readonly flag?: string | undefined
   readonly scope?: OverrideScope | undefined
-  readonly cursor?: number | undefined
+  readonly cursor?: string | undefined
   readonly limit: number
 }
 
@@ -75,7 +82,39 @@ export interface OverrideListQuery {
  */
 export interface OverridePage {
   readonly data: readonly OverrideRecord[]
-  readonly next: number | undefined
+  readonly next: string | undefined
+}
+
+/**
+ * What `set` did: the stored override, the value it replaced, and whether anything changed
+ * (setting the value and lock an override already holds writes nothing; RFC-0034 §4.4).
+ *
+ * @example
+ * const result: StoreSetResult = { record, previous: undefined, changed: true }
+ */
+export interface StoreSetResult {
+  readonly record: OverrideRecord
+  readonly previous: string | undefined
+  readonly changed: boolean
+}
+
+/**
+ * A table the store needs is not in the app's schema (its migration hasn't run). Reads then fall
+ * back to code (resolver, rollout, default), unlike any other store failure, which gives the
+ * declared default only (RFC-0034 §12).
+ *
+ * @example
+ * if (error instanceof MissingTableError) logger.warn('run node strut migrate', { table: error.table })
+ */
+export class MissingTableError extends Error {
+  override readonly name = 'MissingTableError'
+  /** The missing table. */
+  readonly table: string
+
+  constructor(table: string) {
+    super(`The table ${table} is not in the schema; run node strut migrate.`)
+    this.table = table
+  }
 }
 
 /**
@@ -90,14 +129,20 @@ export interface FeatureStore {
    * the plan's and the user's when given; in a tenant's place its tenant override, plus the user's.
    */
   load(place: Place, keys: LoadKeys): Promise<OverrideRecord[]>
-  /** Set (insert or update) one override; returns it and the value it replaced. */
+  /**
+   * Set (insert or update) one override; returns it, the value it replaced and whether anything
+   * changed. `locked` is stored on global-table rows only (tenant rows are never locked);
+   * `undefined` keeps an existing row's lock (a new row is unlocked), so a write that doesn't name
+   * the lock can never disarm a kill switch by accident.
+   */
   set(
     place: Place,
     flag: string,
     scope: OverrideScope,
     scopeId: string,
     value: string,
-  ): Promise<{ readonly record: OverrideRecord; readonly previous: string | undefined }>
+    locked: boolean | undefined,
+  ): Promise<StoreSetResult>
   /** Remove one override; returns the value it held, or `undefined` when there was none. */
   remove(
     place: Place,
@@ -108,7 +153,9 @@ export interface FeatureStore {
   /** One page of the overrides in `place`, newest first. */
   list(place: Place, query: OverrideListQuery): Promise<OverridePage>
   /** One override by id in `place`, or `undefined` (also for an id of another place). */
-  find(place: Place, id: number): Promise<OverrideRecord | undefined>
+  find(place: Place, id: string): Promise<OverrideRecord | undefined>
+  /** The newest `updatedAt` (ISO 8601) of each of `flags` that has an override in `place`. */
+  latest(place: Place, flags: readonly string[]): Promise<ReadonlyMap<string, string>>
   /** Remove every override in `place` whose flag `stale` says yes; returns how many. */
   purge(place: Place, stale: (flag: string) => boolean): Promise<number>
 }

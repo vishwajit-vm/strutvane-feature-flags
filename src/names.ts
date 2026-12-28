@@ -34,8 +34,12 @@ export const TENANT_ID: RegExp = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{
 /** A permission name: two-part `<resource>.<action>`, the shape auth's role maps grant. */
 export const PERMISSION_NAME: RegExp = /^[a-z][a-z0-9_]{0,63}\.[a-z][a-z0-9_]{0,63}$/
 
-/** An override id in a URL: a positive integer (`t.id()`), a safe JavaScript integer. */
-export const OVERRIDE_ID: RegExp = /^[1-9][0-9]{0,14}$/
+/**
+ * An override id in a URL: a UUID as the framework's `IdGenerator` writes it (lowercase hex, version
+ * 7). Only this exact spelling is accepted, so a case-folding engine can never match another id.
+ */
+export const OVERRIDE_ID: RegExp =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
 
 /** The global table: global and plan overrides (and user overrides when tenancy is off). */
 export const GLOBAL_TABLE = 'feature_flag_overrides'

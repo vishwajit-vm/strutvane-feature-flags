@@ -41,7 +41,8 @@ export const CONFIG_SOURCE: string = `// Feature flags (@strutvane/feature-flags
 //
 // Grant them by exact name. A platform role with a wildcard such as '*.update' would also reach
 // feature_flags.update, and a global override is a switch for every team: with @strutvane/auth,
-// add 'feature_flags' to wildcardExclude in config/auth.ts.
+// keep 'feature_flags' in wildcardExclude in config/auth.ts (the installer adds it when the file
+// exists; the app warns at boot when it is missing).
 import { defineConfig } from '@strutvane/framework'
 
 export default defineConfig((env) => ({
@@ -76,10 +77,14 @@ export const FEATURES_SOURCE: string = `// The app's feature flags (@strutvane/f
 // over the rollout and the default. Remove a flag from code, then run node strut features:purge.
 import { defineFlag } from '@strutvane/feature-flags'
 
-/** An example: off for everyone until you roll it out. client: true lets the browser read it. */
+/**
+ * An example: off for everyone until you roll it out. client: true lets the browser read it;
+ * tenantOverridable: true lets a team admin turn it on for their own team.
+ */
 export const newDashboard = defineFlag('new-dashboard', {
   default: false,
   client: true,
+  tenantOverridable: true,
   description: 'The redesigned dashboard.',
   // rollout: { by: 'user', percent: 10 },
 })
@@ -121,6 +126,9 @@ const TENANT_COLUMN = /^[a-z][a-z0-9_]{0,62}$/
  * `scope_id` is `''` for global and tenant overrides rather than NULL: a unique index treats NULLs
  * as distinct on every engine, so two global overrides of one flag could be stored.
  *
+ * Ids are UUIDv7 (`t.uuid`, `CHAR(36)` with a binary collation on MySQL) from the framework's `IdGenerator`:
+ * they appear in URLs, and an auto-increment id would leak how many overrides other tenants hold.
+ *
  * @example
  * await fs.write(MIGRATION_PATH, migrationSource(true))
  */
@@ -135,7 +143,7 @@ export function migrationSource(tenancy: boolean, column = 'tenant_id'): string 
     schema.create(
       'tenant_feature_flag_overrides',
       (t) => {
-        t.id()
+        t.uuid('id').primary()
         t.tenant(${column === 'tenant_id' ? '' : `'${column}'`})
         t.string('flag', 64)
         t.string('scope_type', 16)
@@ -154,17 +162,20 @@ export function migrationSource(tenancy: boolean, column = 'tenant_id'): string 
 // @strutvane/feature-flags: overrides of the flags declared in app/features/index.ts. Only values
 // someone set are stored; everything else comes from the code (resolver, rollout, default).
 // { internal: true }: no generated API or screen; overrides change only through the package.
+// Ids are UUIDv7 strings the package generates (they appear in URLs and reveal no row counts).
 export default migration({
   up(schema) {
     // For everyone (scope_type 'global', scope_id ''), per plan ('plan', plan name)${tenancy ? '' : "\n    // and per user ('user', user id)"}.
     schema.create(
       'feature_flag_overrides',
       (t) => {
-        t.id()
+        t.uuid('id').primary()
         t.string('flag', 64)
         t.string('scope_type', 16)
         t.string('scope_id', 128).default('')
         t.string('value', 64)
+        // A locked global override wins over every other source: the platform's kill switch.
+        t.boolean('locked').default(false)
         t.timestamps()
         t.unique(['flag', 'scope_type', 'scope_id'], 'ff_overrides_flag_scope_unique')
         t.index(['scope_type', 'scope_id'], 'ff_overrides_scope_index')

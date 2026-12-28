@@ -3,9 +3,12 @@
  * `pennant:purge`), or of the flags named with `--flag`.
  *
  * Without `--flag` it removes only overrides of undeclared flags (removed from code, so they can
- * never apply again). With tenancy it also purges one tenant's overrides when `--tenant` names it;
- * there is no framework seam to list every tenant (RFC-0034 §11 gap 6), so purging all tenants is a
- * loop over your own tenant list. Running it twice is safe: the second run removes nothing.
+ * never apply again). **With tenancy, `--tenant=<id>` is required** and that tenant's overrides
+ * are purged with the global ones: there is no framework seam to list every tenant yet (RFC-0034
+ * §11 gap 6), and without a tenant the command would see no tenant rows on PostgreSQL (forced
+ * row-level security) but every tenant's elsewhere. Refusing makes it behave the same on every
+ * engine; purging all tenants is a loop over your own tenant list. Running it twice is safe: the
+ * second run removes nothing.
  *
  * @module
  */
@@ -42,13 +45,16 @@ export function purgeCommand(options: PurgeCommandOptions): AnyCommand {
     name: 'features:purge',
     description: 'Remove overrides of feature flags that are no longer declared',
     details:
-      'Without --flag, removes overrides of flags no longer declared in code. With --flag=a,b, removes every override of those flags. With tenancy, --tenant=<id> also purges that tenant.',
+      'Without --flag, removes overrides of flags no longer declared in code. With --flag=a,b, removes every override of those flags. With tenancy, --tenant=<id> is required and that tenant is purged too.',
     flags: {
       flag: {
         type: 'string',
         description: 'Comma-separated flag names to purge (declared or not)',
       },
-      tenant: { type: 'string', description: "Also purge this tenant's overrides (tenancy only)" },
+      tenant: {
+        type: 'string',
+        description: "Also purge this tenant's overrides (required with tenancy)",
+      },
     },
     examples: [
       'node strut features:purge',
@@ -62,6 +68,10 @@ export function purgeCommand(options: PurgeCommandOptions): AnyCommand {
         const service = options.service()
         if (tenant !== undefined && !service.tenancy)
           throw usage('--tenant needs tenancy (config/tenancy.ts enabled: true).')
+        if (tenant === undefined && service.tenancy)
+          throw usage(
+            '--tenant=<id> is required with tenancy: run the command once per tenant (no tenant list exists yet).',
+          )
         const purge = (): Promise<PurgeResult> =>
           service.purge(flags === undefined ? {} : { flags })
         return tenant === undefined ? purge() : runWithTenant(tenant, purge)

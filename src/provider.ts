@@ -7,9 +7,9 @@
  *
  * - **Container tokens:** its own `FeatureFlagsToken`, `FeatureDefinitionsToken` and
  *   `FeaturePlanResolverToken`; `PermissionProviderToken`, `ScreenRegistryToken`, `EventBusToken`,
- *   `LoggerToken` and `ClockToken` from the framework.
+ *   `LoggerToken`, `ClockToken` and `IdGeneratorToken` from the framework.
  * - **HTTP + manifest:** the JSON API under `path` in the `api` group, and two admin screens.
- * - **Domain events:** `feature_flag.changed`, `feature_flag.cleared`, `feature_flags.purged`.
+ * - **Domain events:** `feature_flags.changed`, `feature_flags.cleared`, `feature_flags.purged`.
  * - **Console:** `features:purge`.
  *
  * Failure scenarios:
@@ -22,6 +22,9 @@
  *   command that fixes it; flags resolve from code, and the admin API answers `503`.
  * - **No screen registry or permission provider:** screens are skipped (logged); every admin
  *   request is refused (deny by default).
+ * - **An auth role map whose `wildcardExclude` misses `feature_flags`:** one warning at boot (a
+ *   role with `*.update` would reach global overrides). Checked at boot, not only by the installer,
+ *   so installing auth after this package can't leave the gap unnoticed.
  *
  * @module
  */
@@ -29,6 +32,7 @@ import { type Application, ServiceProvider } from '@strutvane/framework'
 import {
   ClockToken,
   EventBusToken,
+  IdGeneratorToken,
   LoggerToken,
   PermissionProviderToken,
   ScreenRegistryToken,
@@ -37,7 +41,7 @@ import { purgeCommand } from './commands.ts'
 import { FeatureFlagsError } from './errors.ts'
 import { createHandlers, type FeatureFlagsHandlers } from './http/handlers.ts'
 import { FEATURE_FLAGS_MESSAGES_EN } from './messages.ts'
-import { GLOBAL_TABLE, PACKAGE_NAME, TENANT_TABLE } from './names.ts'
+import { GLOBAL_TABLE, OVERRIDE_ID, PACKAGE_NAME, TENANT_TABLE } from './names.ts'
 import { tableExists } from './orm.ts'
 import { FlagRegistry } from './registry.ts'
 import { screenRegistrations } from './screens.ts'
@@ -76,10 +80,21 @@ export class FeatureFlagsServiceProvider extends ServiceProvider {
     // A singleton built on first use: the app's FeaturesProvider binds the flags in its own
     // register(), which may run after this one. boot() resolves it once to fail early.
     container.singleton(FeatureFlagsToken, () => {
+      // Override ids must be lowercase UUIDv7 (the URL parser accepts nothing else). An app that
+      // rebinds IdGeneratorToken to another format would write rows its own API can't address:
+      // refuse the write instead, naming the fix.
+      const ids = (): string => {
+        const id = app.make(IdGeneratorToken)()
+        if (OVERRIDE_ID.test(id)) return id
+        throw new FeatureFlagsError('feature_flags_invalid_config', {
+          message: 'IdGeneratorToken must produce lowercase UUIDv7 ids for feature flag overrides.',
+          hint: "Keep the framework's default id generator, or bind one that returns uuidv7().",
+        })
+      }
       const store: FeatureStore =
         settings.store === 'memory'
-          ? new MemoryFeatureStore(() => app.make(ClockToken).now())
-          : new DatabaseFeatureStore()
+          ? new MemoryFeatureStore({ now: () => app.make(ClockToken).now(), ids })
+          : new DatabaseFeatureStore({ ids })
       return new FeatureFlags({
         registry: new FlagRegistry(
           container.has(FeatureDefinitionsToken) ? container.make(FeatureDefinitionsToken) : [],
@@ -89,6 +104,7 @@ export class FeatureFlagsServiceProvider extends ServiceProvider {
         plans: settings.plans,
         logger: app.make(LoggerToken).child({ module: 'feature-flags' }),
         now: () => app.make(ClockToken).now(),
+        ids,
         planResolver: () =>
           container.has(FeaturePlanResolverToken)
             ? container.make(FeaturePlanResolverToken)
@@ -169,6 +185,12 @@ export class FeatureFlagsServiceProvider extends ServiceProvider {
       logger.warn('feature-flags: no permission provider; every admin request is refused', {
         hint: 'Install @strutvane/auth (or bind PermissionProviderToken) and grant feature_flags.view / feature_flags.update.',
       })
+    const exposed = unexcludedResources(app, settings)
+    if (exposed.length > 0)
+      logger.warn('feature-flags: role wildcards can reach the feature flag permissions', {
+        resources: exposed,
+        hint: `Add ${exposed.map((name) => `'${name}'`).join(', ')} to wildcardExclude in config/auth.ts and grant the permissions by exact name.`,
+      })
     if (!settings.screens) return
     if (!container.has(ScreenRegistryToken)) {
       logger.info('feature-flags: no screen registry; the admin screens are skipped', {})
@@ -186,6 +208,26 @@ export default FeatureFlagsServiceProvider
  * toggle through the API would change one process only and vanish on restart.
  */
 const MEMORY_ENVIRONMENTS: readonly string[] = ['testing', 'local', 'development']
+
+/**
+ * The resources of the package's permissions (`feature_flags` by default) that an auth role map
+ * (`config/auth.ts`) does not list in `wildcardExclude`. Empty when the app has no auth config:
+ * then no role wildcard exists to reach them.
+ */
+function unexcludedResources(app: Application, settings: FeatureFlagsSettings): string[] {
+  const repository = app.configRepository
+  if (!repository.has('auth')) return []
+  const auth: unknown = repository.get('auth')
+  if (typeof auth !== 'object' || auth === null) return []
+  const raw = (auth as { readonly wildcardExclude?: unknown }).wildcardExclude
+  const excluded = Array.isArray(raw) ? raw.filter((item) => typeof item === 'string') : []
+  const resources = new Set(
+    [settings.permissions.view, settings.permissions.update].map(
+      (name) => name.split('.')[0] ?? name,
+    ),
+  )
+  return [...resources].filter((resource) => !excluded.includes(resource))
+}
 
 /** Does the app use tenancy (`config/tenancy.ts` saying `enabled: true`)? */
 function tenancyOn(app: Application): boolean {

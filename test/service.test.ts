@@ -5,6 +5,7 @@
 import { describe, expect, it } from 'vitest'
 import { defineFlag } from '../src/define.ts'
 import { FeatureFlagsError } from '../src/errors.ts'
+import { OVERRIDE_ID } from '../src/names.ts'
 import { bucketOf } from '../src/rollout.ts'
 import {
   type EngineName,
@@ -125,22 +126,82 @@ describe.each(engines)('resolution (%s)', (engine) => {
     })
     expect(t.events).toEqual([
       {
-        type: 'feature_flag.changed',
+        type: 'feature_flags.changed',
         payload: {
+          eventId: expect.stringMatching(OVERRIDE_ID),
           flag: 'new-checkout',
           scope: 'tenant',
           scopeId: '',
           value: true,
           previous: null,
+          locked: false,
+          tenantId: TENANT_A,
+          actor: { id: '9', type: 'user' },
         },
         tenantId: TENANT_A,
       },
       {
-        type: 'feature_flag.cleared',
-        payload: { flag: 'new-checkout', scope: 'tenant', scopeId: '', previous: true },
+        type: 'feature_flags.cleared',
+        payload: {
+          eventId: expect.stringMatching(OVERRIDE_ID),
+          flag: 'new-checkout',
+          scope: 'tenant',
+          scopeId: '',
+          previous: true,
+          tenantId: TENANT_A,
+        },
         tenantId: TENANT_A,
       },
     ])
+    const [changed, cleared] = t.events as { payload: { eventId: string } }[]
+    expect(changed?.payload.eventId).not.toBe(cleared?.payload.eventId)
+    // One info line per change: names and ids only.
+    expect(
+      t.logger.entries.filter(
+        (e) => e.level === 'info' && e.message.startsWith('feature-flags: an override'),
+      ),
+    ).toEqual([
+      {
+        level: 'info',
+        message: 'feature-flags: an override was set',
+        fields: {
+          eventId: changed?.payload.eventId,
+          tenantId: TENANT_A,
+          actorId: '9',
+          flag: 'new-checkout',
+          scope: 'tenant',
+          scopeId: '',
+          locked: false,
+        },
+      },
+      {
+        level: 'info',
+        message: 'feature-flags: an override was cleared',
+        fields: {
+          eventId: cleared?.payload.eventId,
+          tenantId: TENANT_A,
+          actorId: null,
+          flag: 'new-checkout',
+          scope: 'tenant',
+          scopeId: '',
+        },
+      },
+    ])
+  })
+
+  it('writes and emits nothing when an override already holds the value and lock', async () => {
+    const t = await flagsApp({ engine })
+    await t.as(undefined, async (flags) => {
+      expect((await flags.activate(newCheckout, { scope: 'global' })).changed).toBe(true)
+      const again = await flags.activate(newCheckout, { scope: 'global' })
+      expect(again).toMatchObject({ changed: false, previous: true })
+      // Changing only the lock is a change.
+      expect(
+        (await flags.set(newCheckout, { scope: 'global' }, true, { locked: true })).changed,
+      ).toBe(true)
+    })
+    expect(t.events.map((e) => (e.payload as { locked: boolean }).locked)).toEqual([false, true])
+    expect(t.events.every((e) => (e.payload as { tenantId: unknown }).tenantId === null)).toBe(true)
   })
 
   it('refuses a scope or target naming another tenant than the current one', async () => {
@@ -327,7 +388,7 @@ describe('caching, stale values and failures', () => {
       await expect(flags.activate(newCheckout, { scope: 'global' })).rejects.toBeDefined()
     })
     expect(t.logger.messages('warn')).toContain(
-      'feature-flags: overrides could not be read; flags resolve from code',
+      'feature-flags: a table is missing; flags resolve from code',
     )
   })
 })
@@ -350,9 +411,9 @@ describe('purge', () => {
       })
     })
     await t.as(undefined, async (flags) => {
-      expect(await flags.purge({ flags: ['new-checkout'] })).toEqual({
-        removed: 0,
-        tenantPurged: false,
+      // With tenancy, a purge without a tenant is refused whole (nothing removed).
+      await expect(flags.purge({ flags: ['new-checkout'] })).rejects.toMatchObject({
+        code: 'feature_flags_tenant_required',
       })
       expect(await flags.purge({ flags: ['new-checkout'], tenant: TENANT_A })).toEqual({
         removed: 1,
@@ -361,9 +422,24 @@ describe('purge', () => {
     })
     expect(t.events.filter((e) => e.type === 'feature_flags.purged').map((e) => e.payload)).toEqual(
       [
-        { flags: ['old-flag'], removed: 1 },
-        { flags: ['checkout-theme'], removed: 1 },
-        { flags: ['new-checkout'], removed: 1 },
+        {
+          eventId: expect.stringMatching(OVERRIDE_ID),
+          flags: ['old-flag'],
+          removed: 1,
+          tenantId: TENANT_A,
+        },
+        {
+          eventId: expect.stringMatching(OVERRIDE_ID),
+          flags: ['checkout-theme'],
+          removed: 1,
+          tenantId: TENANT_A,
+        },
+        {
+          eventId: expect.stringMatching(OVERRIDE_ID),
+          flags: ['new-checkout'],
+          removed: 1,
+          tenantId: TENANT_A,
+        },
       ],
     )
   })

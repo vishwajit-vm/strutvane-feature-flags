@@ -1,5 +1,5 @@
 /**
- * The body of `PUT /admin/flags/{flag}/overrides`: `{ scope, id?, value }`, checked for shape only
+ * The body of `PUT /admin/flags/{flag}/overrides`: `{ scope, id?, value, locked? }`, checked for shape only
  * (the flag's own rules apply once the caller is allowed and the flag is found). Every issue is
  * reported at once; messages come from the issue catalog and never echo the input.
  *
@@ -13,15 +13,20 @@ import { OVERRIDE_SCOPES, type OverrideScope } from '../scope.ts'
  * A checked override body.
  *
  * @example
- * const body: OverrideBody = { scope: 'user', id: '42', value: true }
+ * const body: OverrideBody = { scope: 'user', id: '42', value: true, locked: undefined }
  */
 export interface OverrideBody {
   readonly scope: OverrideScope
   readonly id: string | undefined
   readonly value: boolean | string
+  /**
+   * Lock (`true`) or unlock (`false`) a global override (the kill switch); global scope only.
+   * Not given: a new override is unlocked and an existing one keeps its lock.
+   */
+  readonly locked: boolean | undefined
 }
 
-const KEYS = ['scope', 'id', 'value'] as const
+const KEYS = ['scope', 'id', 'value', 'locked'] as const
 
 /**
  * Check the body's shape.
@@ -53,10 +58,16 @@ export function parseOverrideBody(raw: unknown): OverrideBody {
   if (value === undefined) issues.push(issue(['value'], 'required', {}, 'value'))
   else if (typeof value !== 'boolean' && (typeof value !== 'string' || value.length > 32))
     issues.push(issue(['value'], 'invalid_value'))
+  const locked = body['locked']
+  if (locked !== undefined && typeof locked !== 'boolean')
+    issues.push(issue(['locked'], 'invalid_type', {}, 'locked'))
+  else if (locked === true && scope !== undefined && scope !== 'global')
+    issues.push(issue(['locked'], 'locked_not_allowed'))
   if (issues.length > 0 || scope === undefined) throw invalid(issues)
   return {
     scope,
     id: id === undefined || id === null ? undefined : String(id),
     value: value as boolean | string,
+    locked: typeof locked === 'boolean' ? locked : undefined,
   }
 }

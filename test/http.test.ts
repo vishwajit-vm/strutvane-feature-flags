@@ -4,6 +4,7 @@
  */
 import { runWithTenant } from '@strutvane/framework/database'
 import { describe, expect, it } from 'vitest'
+import { OVERRIDE_ID } from '../src/names.ts'
 import {
   actor,
   flagsApp,
@@ -240,10 +241,12 @@ describe('admin: flags', () => {
       variants: [],
       default: false,
       client: false,
+      tenantOverridable: false,
       description: null,
       rollout: { by: 'user', percent: 50 },
       resolver: false,
-      updatedAt: null,
+      // No override yet: the time the app booted (the screen needs a time on every row).
+      updatedAt: '2026-12-28T10:00:00.000Z',
     })
     expect(JSON.stringify(rolled.body)).not.toContain('salt')
     const search = await t.json('GET', `${BASE}/admin/flags?q=new`, { actor: viewer })
@@ -291,16 +294,27 @@ describe('admin: overrides', () => {
       value: 'blue',
       stale: false,
     })
-    expect(put.body['meta']).toEqual({ previous: null })
+    expect(put.body['meta']).toEqual({ previous: null, changed: true })
     const again = await t.json('PUT', `${BASE}/admin/flags/checkout-theme/overrides`, {
       actor: editor,
       body: { scope: 'user', id: '42', value: 'green' },
     })
-    expect(again.body['meta']).toEqual({ previous: 'blue' })
-    await t.json('PUT', `${BASE}/admin/flags/new-checkout/overrides`, {
+    expect(again.body['meta']).toEqual({ previous: 'blue', changed: true })
+    // The same value again: nothing is written and no event is emitted.
+    const same = await t.json('PUT', `${BASE}/admin/flags/checkout-theme/overrides`, {
+      actor: editor,
+      body: { scope: 'user', id: '42', value: 'green' },
+    })
+    expect(same.body['meta']).toEqual({ previous: 'green', changed: false })
+    const globalPut = await t.json('PUT', `${BASE}/admin/flags/new-checkout/overrides`, {
       actor: editor,
       body: { scope: 'global', value: true },
     })
+    // A flag row's time is its newest override's (the ORM stamps it), not the boot time.
+    const flagRow = await t.json('GET', `${BASE}/admin/flags/new-checkout`, { actor: viewer })
+    const stamped = (globalPut.body['data'] as { updatedAt: string }).updatedAt
+    expect(stamped).not.toBe('2026-12-28T10:00:00.000Z')
+    expect((flagRow.body['data'] as { updatedAt: string }).updatedAt).toBe(stamped)
     const list = await t.json('GET', `${BASE}/admin/overrides`, { actor: viewer })
     const rows = list.body['data'] as Record<string, unknown>[]
     expect(rows.map((r) => r['flag'])).toEqual(['new-checkout', 'checkout-theme'])
@@ -309,7 +323,8 @@ describe('admin: overrides', () => {
       actor: viewer,
     })
     expect((filtered.body['data'] as unknown[]).length).toBe(1)
-    const id = String((rows[1] as { id: number }).id)
+    const id = String((rows[1] as { id: string }).id)
+    expect(id).toMatch(OVERRIDE_ID)
     const shown = await t.json('GET', `${BASE}/admin/overrides/${id}`, { actor: viewer })
     expect(shown.body['data']).toMatchObject({ flag: 'checkout-theme', value: 'green' })
     const cleared = await t.call(
@@ -332,10 +347,10 @@ describe('admin: overrides', () => {
       404,
     )
     expect(t.events.map((e) => e.type)).toEqual([
-      'feature_flag.changed',
-      'feature_flag.changed',
-      'feature_flag.changed',
-      'feature_flag.cleared',
+      'feature_flags.changed',
+      'feature_flags.changed',
+      'feature_flags.changed',
+      'feature_flags.cleared',
     ])
   })
 

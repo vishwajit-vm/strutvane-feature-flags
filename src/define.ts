@@ -67,6 +67,12 @@ interface FlagBase<V extends FlagValue> {
   readonly description: string | undefined
   /** May the browser read it (`GET /api/_features`)? */
   readonly client: boolean
+  /**
+   * May a tenant change it for itself (tenant and per-tenant user overrides)? `false` by default:
+   * with tenancy on, tenant-table overrides of any other flag are refused and ignored, so a tenant
+   * admin can never lift a plan gate or a platform kill switch (RFC-0034 §4).
+   */
+  readonly tenantOverridable: boolean
   readonly rollout: FlagRollout | undefined
   readonly resolve: FlagResolver<V> | undefined
 }
@@ -120,6 +126,8 @@ export interface BooleanFlagOptions {
   /** Plain text, at most 200 characters. */
   readonly description?: string
   readonly client?: boolean
+  /** May a tenant override it for itself and its users? Default `false`. */
+  readonly tenantOverridable?: boolean
   readonly rollout?: {
     readonly by: RolloutBy
     /** 0–100, at most two decimals. */
@@ -140,6 +148,8 @@ export interface VariantFlagOptions<V extends readonly string[]> {
   readonly default: NoInfer<V[number]>
   readonly description?: string
   readonly client?: boolean
+  /** May a tenant override it for itself and its users? Default `false`. */
+  readonly tenantOverridable?: boolean
   readonly rollout?: {
     readonly by: RolloutBy
     /** Each variant's share, 0–100 with at most two decimals; together at most 100. */
@@ -156,7 +166,14 @@ export const MAX_VARIANTS = 20
 export const MAX_DESCRIPTION = 200
 
 const SALT: RegExp = /^[A-Za-z0-9_.:-]{1,64}$/
-const BOOLEAN_KEYS = ['default', 'description', 'client', 'rollout', 'resolve'] as const
+const BOOLEAN_KEYS = [
+  'default',
+  'description',
+  'client',
+  'tenantOverridable',
+  'rollout',
+  'resolve',
+] as const
 const VARIANT_KEYS = ['variants', ...BOOLEAN_KEYS] as const
 
 /**
@@ -192,6 +209,9 @@ export function defineFlag(name: string, options: unknown): Flag {
   const description = descriptionOf(name, options['description'])
   const client = options['client'] ?? false
   if (typeof client !== 'boolean') throw definition(name, 'client as true or false')
+  const tenantOverridable = options['tenantOverridable'] ?? false
+  if (typeof tenantOverridable !== 'boolean')
+    throw definition(name, 'tenantOverridable as true or false')
   const resolve = options['resolve']
   if (resolve !== undefined && typeof resolve !== 'function')
     throw definition(name, 'resolve as a function')
@@ -205,6 +225,7 @@ export function defineFlag(name: string, options: unknown): Flag {
       default: fallback,
       description,
       client,
+      tenantOverridable,
       rollout: booleanRollout(name, options['rollout']),
       resolve: resolve as FlagResolver<boolean> | undefined,
     } satisfies BooleanFlag)
@@ -220,6 +241,7 @@ export function defineFlag(name: string, options: unknown): Flag {
     default: fallback,
     description,
     client,
+    tenantOverridable,
     rollout: variantRollout(name, variants, options['rollout']),
     resolve: resolve as FlagResolver<string> | undefined,
   } satisfies VariantFlag<string>)

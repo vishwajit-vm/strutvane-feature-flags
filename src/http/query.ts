@@ -49,7 +49,7 @@ export function parseFlagListQuery(params: URLSearchParams): FlagListQuery {
 export interface OverrideQuery {
   readonly flag: string | undefined
   readonly scope: OverrideScope | undefined
-  readonly cursor: number | undefined
+  readonly cursor: string | undefined
   readonly limit: number
 }
 
@@ -106,13 +106,13 @@ export function parseNoQuery(params: URLSearchParams): void {
  * An override id from the URL, or `undefined` when it isn't one (the caller answers 404).
  *
  * @example
- * overrideIdParam('12') // 12
+ * overrideIdParam('01937e2a-1c4d-7000-8000-0000000000aa') // the same id
  */
-export function overrideIdParam(raw: string): number | undefined {
-  return OVERRIDE_ID.test(raw) ? Number(raw) : undefined
+export function overrideIdParam(raw: string): string | undefined {
+  return OVERRIDE_ID.test(raw) ? raw : undefined
 }
 
-function overrideId(raw: string, message: string): number {
+function overrideId(raw: string, message: string): string {
   const id = overrideIdParam(raw)
   if (id === undefined) bad(message)
   return id

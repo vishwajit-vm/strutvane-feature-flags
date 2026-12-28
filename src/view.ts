@@ -6,19 +6,27 @@
  * each flag's answer. `Feature.forRequest(ctx)` keeps one view per request, so a page that checks
  * ten flags costs two queries, and the answers can't change half-way through the request.
  *
- * Resolution order (the first valid value wins): user override → tenant override → plan override →
- * global override → the flag's `resolve()` → its rollout → its default.
+ * Resolution order (the first valid value wins): a **locked** global override (the platform's kill
+ * switch) → user override → tenant override → plan override → global override → the flag's
+ * `resolve()` → its rollout → its default. With tenancy on, user and tenant overrides (both kept in
+ * the tenant table) apply only to flags declared `tenantOverridable: true`; for any other flag they
+ * are ignored, so a tenant admin can never lift a plan gate or a lock.
  *
  * Failure scenarios, named (each logged by flag name and error name, at most once a minute):
- * - **The store fails** (a missing table, a lost connection): the view resolves from code only
- *   (resolver, rollout, default), never from a guessed override.
+ * - **The store fails during a read** (a lost connection, a timeout): every flag of the view gets
+ *   its declared **default** only, never a resolver, a rollout or a guessed override, so a flag an
+ *   operator killed with a global override can't come back for its rollout cohort.
+ * - **A table is missing** (the migration hasn't run): flags resolve from code (resolver, rollout,
+ *   default), as if no override existed.
  * - **A stored value no longer fits its flag:** ignored; resolution continues.
- * - **A flag's resolver throws or answers something else:** skipped; resolution continues.
+ * - **A flag's resolver throws, answers something else or takes longer than 250 ms:** skipped;
+ *   resolution continues.
  * - **The plan resolver throws, hangs past 250 ms or answers an invalid plan:** no plan.
  *
  * @module
  */
 import type { Logger } from '@strutvane/framework/contracts'
+import { TIMED_OUT, withBudget } from './budget.ts'
 import {
   accepts,
   type BooleanFlag,
@@ -34,7 +42,7 @@ import { PLAN_NAME } from './names.ts'
 import type { FlagRegistry } from './registry.ts'
 import { rolloutValue } from './rollout.ts'
 import type { CheckedScope, OverrideScope } from './scope.ts'
-import type { FeatureStore, OverrideRecord } from './store/types.ts'
+import { type FeatureStore, MissingTableError, type OverrideRecord } from './store/types.ts'
 import type { LogThrottle } from './throttle.ts'
 
 /**
@@ -52,8 +60,8 @@ export type PlanResolver = (scope: {
 /** The plan resolver's time budget. */
 export const PLAN_TIMEOUT_MS = 250
 
-/** The timer's answer (a symbol, so no plan name can be mistaken for it). */
-const TIMEOUT: unique symbol = Symbol('timeout')
+/** The time budget of a flag's own `resolve()` (the same as the plan resolver's). */
+export const RESOLVER_TIMEOUT_MS = 250
 
 /** Where a flag's value came from. */
 export type ValueSource = OverrideScope | 'resolver' | 'rollout' | 'default'
@@ -84,6 +92,18 @@ export interface ViewDeps {
 type Applicable = Partial<Record<OverrideScope, OverrideRecord>>
 
 /**
+ * What a view loaded: the applicable overrides, or why there are none. `code`: a table is missing
+ * (resolve from code); `default`: the store failed (declared defaults only).
+ */
+interface Loaded {
+  readonly overrides: ReadonlyMap<string, Applicable>
+  readonly fallback: 'none' | 'code' | 'default'
+}
+
+/** Resolution order of overrides, most specific first (after a locked global override). */
+const OVERRIDE_ORDER: readonly OverrideScope[] = ['user', 'tenant', 'plan', 'global']
+
+/**
  * The registered definition for `flag` (a definition or a name).
  *
  * @throws FeatureFlagsError `feature_flags_unknown_flag` for an undeclared name, or a definition
@@ -112,7 +132,7 @@ export class ScopedFeatures {
   readonly #deps: ViewDeps
   readonly #scope: CheckedScope
   #resolved: Promise<ResolvedScope> | undefined
-  #overrides: Promise<ReadonlyMap<string, Applicable>> | undefined
+  #overrides: Promise<Loaded> | undefined
   readonly #memo = new Map<string, Promise<Explained>>()
 
   constructor(deps: ViewDeps, scope: CheckedScope) {
@@ -212,14 +232,29 @@ export class ScopedFeatures {
   }
 
   async #values(flags: readonly Flag[]): Promise<Record<string, FlagValue>> {
+    // In parallel: a slow resolver costs its 250 ms budget once per view, not once per flag.
+    const answers = await Promise.all(flags.map((flag) => this.explain(flag)))
     const out: Record<string, FlagValue> = Object.create(null) as Record<string, FlagValue>
-    for (const flag of flags) out[flag.name] = (await this.explain(flag)).value
+    flags.forEach((flag, index) => {
+      const answer = answers[index]
+      if (answer !== undefined) out[flag.name] = answer.value
+    })
     return out
   }
 
   async #explain(flag: Flag): Promise<Explained> {
-    const applicable = (await this.#loadOverrides()).get(flag.name) ?? {}
-    for (const scope of ['user', 'tenant', 'plan', 'global'] as const) {
+    const loaded = await this.#loadOverrides()
+    if (loaded.fallback === 'default') return { value: flag.default, source: 'default' }
+    const applicable = loaded.overrides.get(flag.name) ?? {}
+    const lock = applicable.global
+    if (lock?.locked === true) {
+      const value = decodeValue(flag, lock.value)
+      if (value !== undefined) return { value, source: 'global' }
+    }
+    // With tenancy on, tenant-table overrides count only for flags a tenant may override.
+    const tenantRows = !this.#deps.tenancy || flag.tenantOverridable
+    for (const scope of OVERRIDE_ORDER) {
+      if ((scope === 'user' || scope === 'tenant') && !tenantRows) continue
       const record = applicable[scope]
       if (record === undefined) continue
       const value = decodeValue(flag, record.value)
@@ -230,41 +265,52 @@ export class ScopedFeatures {
       })
     }
     const scope = await this.scope()
-    if (flag.resolve !== undefined) {
-      try {
-        const value: unknown = await flag.resolve(scope)
-        if (value !== undefined) {
-          if (accepts(flag, value)) return { value, source: 'resolver' }
-          this.#warn(
-            `resolver:${flag.name}`,
-            'feature-flags: a flag resolver answered a value the flag does not accept',
-            {
-              flag: flag.name,
-            },
-          )
-        }
-      } catch (error) {
-        this.#warn(`resolver:${flag.name}`, 'feature-flags: a flag resolver failed', {
-          flag: flag.name,
-          error: errorName(error),
-        })
-      }
-    }
+    const decided = await this.#resolver(flag, scope)
+    if (decided !== undefined) return { value: decided, source: 'resolver' }
     const rolled = rolloutValue(flag, scope)
     if (rolled !== undefined) return { value: rolled, source: 'rollout' }
     return { value: flag.default, source: 'default' }
   }
 
-  #loadOverrides(): Promise<ReadonlyMap<string, Applicable>> {
+  /** The flag's own resolver's answer within its budget, or `undefined` (skipped, logged). */
+  async #resolver(flag: Flag, scope: ResolvedScope): Promise<FlagValue | undefined> {
+    const resolve = flag.resolve
+    if (resolve === undefined) return undefined
+    try {
+      const value: unknown = await withBudget(() => resolve(scope), RESOLVER_TIMEOUT_MS)
+      if (value === undefined) return undefined
+      if (value === TIMED_OUT) {
+        this.#warn(`resolver:${flag.name}`, 'feature-flags: a flag resolver took too long', {
+          flag: flag.name,
+          budgetMs: RESOLVER_TIMEOUT_MS,
+        })
+        return undefined
+      }
+      if (accepts(flag, value)) return value
+      this.#warn(
+        `resolver:${flag.name}`,
+        'feature-flags: a flag resolver answered a value the flag does not accept',
+        { flag: flag.name },
+      )
+    } catch (error) {
+      this.#warn(`resolver:${flag.name}`, 'feature-flags: a flag resolver failed', {
+        flag: flag.name,
+        error: errorName(error),
+      })
+    }
+    return undefined
+  }
+
+  #loadOverrides(): Promise<Loaded> {
     this.#overrides ??= this.#load()
     return this.#overrides
   }
 
-  async #load(): Promise<ReadonlyMap<string, Applicable>> {
+  async #load(): Promise<Loaded> {
     const { store, tenancy, registry } = this.#deps
     const flags = registry.names()
     const map = new Map<string, Applicable>()
-    if (flags.length === 0) return map
+    if (flags.length === 0) return { overrides: map, fallback: 'none' }
     const scope = await this.scope()
     const add = (records: readonly OverrideRecord[]): void => {
       for (const record of records) {
@@ -273,25 +319,43 @@ export class ScopedFeatures {
         map.set(record.flag, entry)
       }
     }
-    try {
-      add(
-        await store.load(
+    // Each table on its own: a missing table holds no rows, so the other table's overrides (a
+    // locked global kill switch among them) still apply. Any other failure gives the defaults.
+    const reads: (() => Promise<OverrideRecord[]>)[] = [
+      () =>
+        store.load(
           { table: 'global' },
           { flags, plan: scope.plan, user: tenancy ? undefined : scope.user },
         ),
-      )
-      if (tenancy && scope.tenant !== undefined)
-        add(
-          await store.load({ table: 'tenant', tenant: scope.tenant }, { flags, user: scope.user }),
-        )
-    } catch (error) {
-      // Fail to code (resolver, rollout, default), never to a guessed override.
-      this.#warn('load', 'feature-flags: overrides could not be read; flags resolve from code', {
-        error: errorName(error),
-      })
-      return new Map()
+    ]
+    const tenant = scope.tenant
+    if (tenancy && tenant !== undefined)
+      reads.push(() => store.load({ table: 'tenant', tenant }, { flags, user: scope.user }))
+    let missing = 0
+    for (const read of reads) {
+      try {
+        add(await read())
+      } catch (error) {
+        if (error instanceof MissingTableError) {
+          missing += 1
+          this.#warn(
+            `load:table:${error.table}`,
+            'feature-flags: a table is missing; flags resolve from code',
+            {
+              table: error.table,
+            },
+          )
+          continue
+        }
+        // Overrides exist but can't be read: the declared default only, never a rollout or a
+        // resolver that a (possibly locked) global override was holding back.
+        this.#warn('load', 'feature-flags: overrides could not be read; flags use their defaults', {
+          error: errorName(error),
+        })
+        return { overrides: new Map(), fallback: 'default' }
+      }
     }
-    return map
+    return { overrides: map, fallback: missing === reads.length ? 'code' : 'none' }
   }
 
   async #resolveScope(): Promise<ResolvedScope> {
@@ -306,17 +370,10 @@ export class ScopedFeatures {
     resolver: PlanResolver,
     scope: { readonly user: string | undefined; readonly tenant: string | undefined },
   ): Promise<string | undefined> {
-    let timer: ReturnType<typeof setTimeout> | undefined
     try {
-      const answer: unknown = await Promise.race([
-        Promise.resolve().then(() => resolver(scope)),
-        new Promise<typeof TIMEOUT>((resolve) => {
-          timer = setTimeout(() => resolve(TIMEOUT), PLAN_TIMEOUT_MS)
-          timer.unref?.()
-        }),
-      ])
+      const answer: unknown = await withBudget(() => resolver(scope), PLAN_TIMEOUT_MS)
       if (answer === undefined || answer === null) return undefined
-      if (answer === TIMEOUT) {
+      if (answer === TIMED_OUT) {
         this.#warn('plan:timeout', 'feature-flags: the plan resolver took too long; no plan', {
           budgetMs: PLAN_TIMEOUT_MS,
         })
@@ -340,8 +397,6 @@ export class ScopedFeatures {
         error: errorName(error),
       })
       return undefined
-    } finally {
-      if (timer !== undefined) clearTimeout(timer)
     }
   }
 

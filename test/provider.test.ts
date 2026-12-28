@@ -151,23 +151,37 @@ describe('screens', () => {
 })
 
 describe('features:purge', () => {
-  it('purges undeclared flags, the flags named, and a tenant on request', async () => {
+  it('purges undeclared flags, the flags named, and the tenant given', async () => {
     const t = await flagsApp({ tenancy: true })
     await t.as(TENANT_A, async (flags) => {
       await flags.activate(newCheckout, { scope: 'tenant' })
       await flags.activate(newCheckout, { scope: 'global' })
     })
     const command = purgeOf(t)
-    expect((await command.run()).data).toEqual({ removed: 0, tenantPurged: false })
-    expect((await command.run({ flag: 'new-checkout' })).data).toEqual({
+    // With tenancy, --tenant is required: the same answer on every engine, nothing removed.
+    for (const flags of [{}, { flag: 'new-checkout' }])
+      await expect(command.run(flags)).rejects.toMatchObject({
+        code: 'feature_flags_invalid_config',
+        message: expect.stringContaining('--tenant=<id> is required'),
+      })
+    expect((await command.run({ tenant: TENANT_A })).data).toEqual({
+      removed: 0,
+      tenantPurged: true,
+    })
+    expect((await command.run({ flag: 'new-checkout', tenant: TENANT_A })).data).toEqual({
+      removed: 2,
+      tenantPurged: true,
+    })
+    expect(command.lines.at(-1)).toBe('Removed 2 overrides (global and the tenant’s).')
+  })
+
+  it('purges the global table alone without tenancy', async () => {
+    const t = await flagsApp()
+    await t.as(undefined, (flags) => flags.activate(newCheckout, { scope: 'global' }))
+    expect((await purgeOf(t).run({ flag: 'new-checkout' })).data).toEqual({
       removed: 1,
       tenantPurged: false,
     })
-    expect((await command.run({ flag: 'new-checkout', tenant: TENANT_A })).data).toEqual({
-      removed: 1,
-      tenantPurged: true,
-    })
-    expect(command.lines.at(-1)).toBe('Removed 1 override (global and the tenant’s).')
   })
 
   it('refuses bad flags', async () => {

@@ -32,6 +32,7 @@ import {
   ClockToken,
   EventBusToken,
   HooksToken,
+  IdGeneratorToken,
   LoggerToken,
   PermissionProviderToken,
 } from '@strutvane/framework/core'
@@ -67,13 +68,16 @@ export const TENANT_B = '01937e2a-0000-7000-8000-00000000000b'
 export const newCheckout: BooleanFlag = defineFlag('new-checkout', {
   default: false,
   client: true,
+  tenantOverridable: true,
   description: 'The new checkout.',
 })
 export const theme: VariantFlag<'control' | 'blue' | 'green'> = defineFlag('checkout-theme', {
   variants: ['control', 'blue', 'green'],
   default: 'control',
   client: true,
+  tenantOverridable: true,
 })
+/** Not tenantOverridable: with tenancy on, only the platform decides it. */
 export const serverOnly: BooleanFlag = defineFlag('server-only', { default: true })
 export const rolled: BooleanFlag = defineFlag('rolled', {
   default: false,
@@ -232,6 +236,10 @@ export interface FlagsAppOptions {
   readonly runtimeRole?: boolean
   /** APP_ENV (default testing). */
   readonly environment?: string
+  /** More config files by key (for example `auth`, as `config/auth.ts` would give it). */
+  readonly config?: Readonly<Record<string, Readonly<Record<string, unknown>>>>
+  /** Rebind the framework's id generator (default: its UUIDv7 one). */
+  readonly ids?: () => string
 }
 
 /** What {@link flagsApp} returns. */
@@ -319,7 +327,11 @@ export async function flagsApp(options: FlagsAppOptions = {}): Promise<FlagsApp>
       )
       if (app.container.has(EventBusToken)) {
         const bus = app.make(EventBusToken)
-        for (const type of ['feature_flag.changed', 'feature_flag.cleared', 'feature_flags.purged'])
+        for (const type of [
+          'feature_flags.changed',
+          'feature_flags.cleared',
+          'feature_flags.purged',
+        ])
           bus.on(type, (event) => {
             events.push({ type, payload: event.payload, tenantId: event.tenantId })
           })
@@ -342,6 +354,12 @@ export async function flagsApp(options: FlagsAppOptions = {}): Promise<FlagsApp>
       })),
       tenancy: defineConfig(() => ({ enabled: tenancy, column: 'tenant_id' })),
       ...(settings === null ? {} : { featureFlags: defineConfig(() => settings) }),
+      ...Object.fromEntries(
+        Object.entries(options.config ?? {}).map(([key, value]) => [
+          key,
+          defineConfig(() => value),
+        ]),
+      ),
     })
     .withProviders([TestProvider, FeatureFlagsServiceProvider])
     .create()
@@ -351,6 +369,7 @@ export async function flagsApp(options: FlagsAppOptions = {}): Promise<FlagsApp>
     options.permissions === undefined ? new RolePermissions() : options.permissions
   app.container.value(LoggerToken, logger)
   app.container.value(ClockToken, clock)
+  if (options.ids !== undefined) app.container.value(IdGeneratorToken, options.ids)
   app.container.value(DatabaseConnectionToken, connection)
   if (permissions !== null) app.container.value(PermissionProviderToken, permissions)
   await app.boot()

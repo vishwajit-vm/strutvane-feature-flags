@@ -17,7 +17,7 @@ import type { OverrideRecord } from '../store/types.ts'
  * A flag as the admin API shows it.
  *
  * @example
- * const view: FlagView = { name: 'new-checkout', kind: 'boolean', variants: [], default: false, client: true, description: null, rollout: null, resolver: false, updatedAt: null }
+ * const view: FlagView = { name: 'new-checkout', kind: 'boolean', variants: [], default: false, client: true, tenantOverridable: false, description: null, rollout: null, resolver: false, updatedAt: '2026-12-28T10:00:00.000Z' }
  */
 export interface FlagView {
   readonly name: string
@@ -25,6 +25,8 @@ export interface FlagView {
   readonly variants: readonly string[]
   readonly default: FlagValue
   readonly client: boolean
+  /** May a tenant override it for itself and its users? */
+  readonly tenantOverridable: boolean
   readonly description: string | null
   /** `percent` for boolean flags, `weights` (percent per variant) for variant flags. */
   readonly rollout: {
@@ -34,17 +36,20 @@ export interface FlagView {
   } | null
   /** Does the flag decide in code too (a `resolve` function)? */
   readonly resolver: boolean
-  /** Always `null`: flags are declared in code (the screen contract needs a time column). */
-  readonly updatedAt: null
+  /**
+   * The newest change of one of its overrides in the caller's context, else the time the app
+   * booted (ISO 8601): RFC-0016's `table-timeline` screen needs a time on every row.
+   */
+  readonly updatedAt: string
 }
 
 /**
  * The admin view of a flag.
  *
  * @example
- * flagView(newCheckout).rollout // { by: 'user', percent: 20 }
+ * flagView(newCheckout, '2026-12-28T10:00:00.000Z').rollout // { by: 'user', percent: 20 }
  */
-export function flagView(flag: Flag): FlagView {
+export function flagView(flag: Flag, updatedAt: string): FlagView {
   const rollout = flag.rollout
   let shown: FlagView['rollout'] = null
   if (rollout !== undefined) {
@@ -61,28 +66,32 @@ export function flagView(flag: Flag): FlagView {
     variants: [...flag.variants],
     default: flag.default,
     client: flag.client,
+    tenantOverridable: flag.tenantOverridable,
     description: flag.description ?? null,
     rollout: shown,
     resolver: flag.resolve !== undefined,
-    updatedAt: null,
+    updatedAt,
   }
 }
 
 /**
- * An override as the admin API shows it. `stale` is `true` when its flag is no longer declared or
- * its value no longer fits (it is then ignored; `node strut features:purge` removes it), and
- * `value` is the stored text in that case.
+ * An override as the admin API shows it. `stale` is `true` when resolution ignores it: its flag is
+ * no longer declared, its value no longer fits (`value` is then the stored text), or it is a tenant
+ * or per-tenant user override of a flag not declared `tenantOverridable` (tenancy on).
+ * `node strut features:purge` removes overrides of undeclared flags.
  *
  * @example
- * const view: OverrideView = { id: 1, flag: 'new-checkout', scope: 'user', scopeId: '42', value: true, stale: false, createdAt: null, updatedAt: null }
+ * const view: OverrideView = { id: '0193…', flag: 'new-checkout', scope: 'user', scopeId: '42', value: true, locked: false, stale: false, createdAt: null, updatedAt: null }
  */
 export interface OverrideView {
-  readonly id: number
+  readonly id: string
   readonly flag: string
   readonly scope: OverrideScope
   /** `null` for global and tenant overrides (they have no id). */
   readonly scopeId: string | null
   readonly value: FlagValue
+  /** A locked global override (the kill switch). */
+  readonly locked: boolean
   readonly stale: boolean
   readonly createdAt: string | null
   readonly updatedAt: string | null
@@ -92,18 +101,34 @@ export interface OverrideView {
  * The admin view of an override.
  *
  * @example
- * overrideView(record, registry)
+ * overrideView(record, registry, { tenantTable: false })
  */
-export function overrideView(record: OverrideRecord, registry: FlagRegistry): OverrideView {
+export function overrideView(
+  record: OverrideRecord,
+  registry: FlagRegistry,
+  where: {
+    /** Did it come from the tenant table of a tenancy app? */
+    readonly tenantTable: boolean
+    /**
+     * The scopes resolution reads in this place: a row of another scope (a global-table `user`
+     * row written before tenancy was turned on) is ignored, so it is shown stale.
+     */
+    readonly scopes?: readonly string[]
+  },
+): OverrideView {
   const flag = registry.get(record.flag)
   const value = flag === undefined ? undefined : decodeValue(flag, record.value)
+  const ignored =
+    (where.tenantTable && flag !== undefined && !flag.tenantOverridable) ||
+    (where.scopes !== undefined && !where.scopes.includes(record.scope))
   return {
     id: record.id,
     flag: record.flag,
     scope: record.scope,
     scopeId: record.scopeId === '' ? null : record.scopeId,
     value: value ?? record.value,
-    stale: value === undefined,
+    locked: record.locked,
+    stale: value === undefined || ignored,
     createdAt: record.createdAt,
     updatedAt: record.updatedAt,
   }

@@ -36,6 +36,11 @@ describe('public types', () => {
     defineFlag('bad', { variants: ['a', 'b'], default: 'a', rollout: { by: 'user', weights: { c: 5 } } })
     // @ts-expect-error: a variant flag needs at least two variants
     defineFlag('bad', { variants: ['a'], default: 'a' })
+    // @ts-expect-error: tenantOverridable is true or false
+    defineFlag('bad', { default: false, tenantOverridable: 'yes' })
+    expectTypeOf(
+      defineFlag('ok', { default: false, tenantOverridable: true }),
+    ).toEqualTypeOf<BooleanFlag>()
   })
 
   it('types values on writes and variant checks', () => {
@@ -47,6 +52,11 @@ describe('public types', () => {
     void Feature.is(theme, 'green')
     // @ts-expect-error: activate() is for boolean flags
     void Feature.activate(theme, { scope: 'global' })
+    // @ts-expect-error: locked is true or false
+    void flags.set(toggle, { scope: 'global' }, false, { locked: 1 })
+    expectTypeOf(
+      flags.set(toggle, { scope: 'global' }, false, { locked: true }),
+    ).resolves.toHaveProperty('changed')
   })
 
   it('targets are a closed union', () => {

@@ -10,6 +10,9 @@
  * | `PUT /admin/flags/{flag}/overrides` | `feature_flags.update`; a scope of the request's area |
  * | `DELETE /admin/flags/{flag}/overrides?scope=&id=` | `feature_flags.update`; idempotent `204` |
  *
+ * A tenant request may change only flags declared `tenantOverridable: true` (any other flag is
+ * `403`), and only a platform request may lock a global override (the kill switch).
+ *
  * **Deny by default, without enumeration:** the permission is checked before any flag or override
  * is looked up, so a caller without it can't tell declared flags or existing overrides apart. An
  * override outside the request's area (another tenant's, or a global one seen from a tenant) is the
@@ -144,7 +147,7 @@ export function createHandlers(options: HandlerOptions): FeatureFlagsHandlers {
       }),
 
     flags: (ctx) =>
-      admin(ctx, 'view', async () => {
+      admin(ctx, 'view', async (_actor, area) => {
         const query = parseFlagListQuery(ctx.query)
         const { q, cursor, limit } = query
         const matching = service.registry
@@ -154,7 +157,12 @@ export function createHandlers(options: HandlerOptions): FeatureFlagsHandlers {
               (q === undefined || flag.name.startsWith(q)) &&
               (cursor === undefined || flag.name > cursor),
           )
-        const data = matching.slice(0, limit).map(flagView)
+        const shown = matching.slice(0, limit)
+        const times = await service.latest(
+          area.place,
+          shown.map((flag) => flag.name),
+        )
+        const data = shown.map((flag) => flagView(flag, times.get(flag.name) ?? service.bootedAt))
         const last = data.at(-1)
         const hasMore = matching.length > limit && last !== undefined
         return json(200, page<FlagView>(data, limit, hasMore ? last?.name : undefined))
@@ -164,9 +172,11 @@ export function createHandlers(options: HandlerOptions): FeatureFlagsHandlers {
       admin(
         ctx,
         'view',
-        async () => {
+        async (_actor, area) => {
           parseNoQuery(ctx.query)
-          return json(200, { data: flagView(flagIn(ctx)) })
+          const flag = flagIn(ctx)
+          const times = await service.latest(area.place, [flag.name])
+          return json(200, { data: flagView(flag, times.get(flag.name) ?? service.bootedAt) })
         },
         () => flagContext(ctx),
       ),
@@ -183,15 +193,9 @@ export function createHandlers(options: HandlerOptions): FeatureFlagsHandlers {
             cursor: query.cursor,
             limit: query.limit,
           })
-          const data = result.data.map((record) => overrideView(record, service.registry))
-          return json(
-            200,
-            page<OverrideView>(
-              data,
-              query.limit,
-              result.next === undefined ? undefined : String(result.next),
-            ),
-          )
+          const where = { tenantTable: area.place.table === 'tenant', scopes: area.scopes }
+          const data = result.data.map((record) => overrideView(record, service.registry, where))
+          return json(200, page<OverrideView>(data, query.limit, result.next))
         },
         // The filters as context, so a provider that reads it can limit a viewer to a flag or scope
         // (a malformed query is refused after the check, by the parser).
@@ -204,7 +208,12 @@ export function createHandlers(options: HandlerOptions): FeatureFlagsHandlers {
         const id = overrideIdParam(ctx.param('id'))
         const record = id === undefined ? undefined : await service.override(area.place, id)
         if (record === undefined) return problem('feature_flags_not_found')
-        return json(200, { data: overrideView(record, service.registry) })
+        return json(200, {
+          data: overrideView(record, service.registry, {
+            tenantTable: area.place.table === 'tenant',
+            scopes: area.scopes,
+          }),
+        })
       }),
 
     set: (ctx) =>
@@ -218,17 +227,22 @@ export function createHandlers(options: HandlerOptions): FeatureFlagsHandlers {
         if (!(await mayChange(actor, area, body.scope, flagContext(ctx))))
           return problem('feature_flags_forbidden')
         const flag = flagIn(ctx)
+        if (!mayOverride(area, flag)) return problem('feature_flags_forbidden')
         const result = await service.set(
           flag.name,
           targetOf(area, body.scope, body.id),
           body.value,
           {
             actor: { id: actor.id, type: actor.type },
+            ...(body.locked === undefined ? {} : { locked: body.locked }),
           },
         )
         return json(200, {
-          data: overrideView(result.record, service.registry),
-          meta: { previous: result.previous ?? null },
+          data: overrideView(result.record, service.registry, {
+            tenantTable: area.place.table === 'tenant',
+            scopes: area.scopes,
+          }),
+          meta: { previous: result.previous ?? null, changed: result.changed },
         })
       }),
 
@@ -241,6 +255,7 @@ export function createHandlers(options: HandlerOptions): FeatureFlagsHandlers {
         if (!(await mayChange(actor, area, target.scope, flagContext(ctx))))
           return problem('feature_flags_forbidden')
         const flag = flagIn(ctx)
+        if (!mayOverride(area, flag)) return problem('feature_flags_forbidden')
         await service.forget(flag.name, targetOf(area, target.scope, target.id), {
           actor: { id: actor.id, type: actor.type },
         })
@@ -261,6 +276,18 @@ export function createHandlers(options: HandlerOptions): FeatureFlagsHandlers {
     })
     return permitted && area.scopes.includes(scope)
   }
+}
+
+/**
+ * May a request of this area change this flag? A tenant request only a `tenantOverridable` flag:
+ * any other flag's tenant-table overrides are ignored by resolution, and a tenant admin must never
+ * lift a plan gate or the platform's lock for its own tenant.
+ *
+ * @example
+ * mayOverride(area, newCheckout) // true outside a tenant
+ */
+export function mayOverride(area: Area, flag: Flag): boolean {
+  return area.place.table !== 'tenant' || flag.tenantOverridable
 }
 
 /**

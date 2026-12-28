@@ -51,7 +51,7 @@ export {
   PROBLEMS,
 } from './errors.ts'
 export {
-  type EventContext,
+  type EmitDeps,
   FEATURE_EVENTS,
   type FlagChanged,
   type FlagCleared,
@@ -63,6 +63,7 @@ export {
   createHandlers,
   type FeatureFlagsHandlers,
   type HandlerOptions,
+  mayOverride,
   targetOf,
 } from './http/handlers.ts'
 export {
@@ -75,6 +76,15 @@ export {
   parseTargetQuery,
 } from './http/query.ts'
 export { type FlagView, flagView, type OverrideView, overrideView } from './http/views.ts'
+export { type ExcludeResult, excludeResource } from './install/auth.ts'
+export {
+  assertNoTableClash,
+  FeatureFlagsInstallError,
+  findTableClashes,
+  PACKAGE_TABLES,
+  packageTablesIn,
+  type TableClash,
+} from './install/clash.ts'
 export { FEATURE_FLAGS_MESSAGES, FEATURE_FLAGS_MESSAGES_EN } from './messages.ts'
 export {
   FLAG_NAME,
@@ -112,6 +122,7 @@ export {
   type FeatureFlagsOptions,
   type PurgeOptions,
   type PurgeResult,
+  type SetOptions,
   type SetResult,
   type WriteOptions,
 } from './service.ts'
@@ -123,18 +134,24 @@ export {
   MAX_PLANS,
   resolveSettings,
 } from './settings.ts'
-export { DatabaseFeatureStore, PURGE_BATCH } from './store/database.ts'
-export { MemoryFeatureStore } from './store/memory.ts'
+export {
+  DatabaseFeatureStore,
+  type DatabaseStoreOptions,
+  PURGE_BATCH,
+} from './store/database.ts'
+export { MemoryFeatureStore, type MemoryStoreOptions } from './store/memory.ts'
 export {
   DEFAULT_PAGE_SIZE,
   type FeatureStore,
   type LoadKeys,
   MAX_LOAD_ROWS,
   MAX_PAGE_SIZE,
+  MissingTableError,
   type OverrideListQuery,
   type OverridePage,
   type OverrideRecord,
   type Place,
+  type StoreSetResult,
 } from './store/types.ts'
 export { FeatureDefinitionsToken, FeatureFlagsToken, FeaturePlanResolverToken } from './tokens.ts'
 export {
@@ -142,6 +159,7 @@ export {
   PLAN_TIMEOUT_MS,
   type PlanResolver,
   pick,
+  RESOLVER_TIMEOUT_MS,
   ScopedFeatures,
   type ValueSource,
 } from './view.ts'

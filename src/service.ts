@@ -27,8 +27,8 @@ import {
   type FlagValueOf,
   type VariantFlag,
 } from './define.ts'
-import { invalid, issue } from './errors.ts'
-import { emit, FEATURE_EVENTS } from './events.ts'
+import { FeatureFlagsError, invalid, issue } from './errors.ts'
+import { type EmitDeps, emit, FEATURE_EVENTS } from './events.ts'
 import type { FlagRegistry } from './registry.ts'
 import {
   checkScope,
@@ -53,7 +53,7 @@ import { type Explained, type PlanResolver, pick, ScopedFeatures, type ViewDeps 
  * What the service needs.
  *
  * @example
- * new FeatureFlags({ registry, store, tenancy: false, plans: null, logger, now: Date.now })
+ * new FeatureFlags({ registry, store, tenancy: false, plans: null, logger, now: Date.now, ids: uuidv7 })
  */
 export interface FeatureFlagsOptions {
   readonly registry: FlagRegistry
@@ -62,6 +62,8 @@ export interface FeatureFlagsOptions {
   readonly plans: readonly string[] | null
   readonly logger: Logger
   readonly now: () => number
+  /** Event ids: the framework's UUIDv7 generator (`IdGeneratorToken`). */
+  readonly ids: () => string
   /** The app's plan resolver, looked up per view (so one bound late is used). */
   readonly planResolver?: () => PlanResolver | undefined
   /** The event bus, looked up per change. */
@@ -80,6 +82,21 @@ export interface WriteOptions {
 }
 
 /**
+ * Options of `set`.
+ *
+ * @example
+ * const options: SetOptions = { locked: true }
+ */
+export interface SetOptions extends WriteOptions {
+  /**
+   * Lock a global override: it then wins over every other source, overrides of users, tenants and
+   * plans included (the kill switch). Global scope only. Not given: a new override is unlocked and
+   * an existing one keeps its lock (unlocking takes an explicit `locked: false`).
+   */
+  readonly locked?: boolean
+}
+
+/**
  * What `set` stored.
  *
  * @example
@@ -89,6 +106,8 @@ export interface SetResult {
   readonly record: OverrideRecord
   /** The value it replaced (as the flag's value), `undefined` when there was no override. */
   readonly previous: FlagValue | undefined
+  /** Did anything change? Setting the value and lock an override holds writes and emits nothing. */
+  readonly changed: boolean
 }
 
 /**
@@ -100,7 +119,11 @@ export interface SetResult {
 export interface PurgeOptions {
   /** Purge these flags (declared or not). Default: every flag that is no longer declared. */
   readonly flags?: readonly string[]
-  /** Also purge this tenant's overrides (tenancy only). Default: the current tenant, if any. */
+  /**
+   * The tenant whose overrides are purged too. With tenancy on one is required (given, or the
+   * current tenant): there is no way to list every tenant yet (RFC-0034 §11 gap 6), and purging
+   * only the global table would look complete while it isn't.
+   */
   readonly tenant?: string
 }
 
@@ -127,9 +150,11 @@ export class FeatureFlags {
   readonly #options: FeatureFlagsOptions
   readonly #deps: ViewDeps
   readonly #requests = new WeakMap<object, ScopedFeatures>()
+  readonly #bootedAt: string
 
   constructor(options: FeatureFlagsOptions) {
     this.#options = options
+    this.#bootedAt = new Date(options.now()).toISOString()
     this.#deps = {
       registry: options.registry,
       store: options.store,
@@ -144,6 +169,11 @@ export class FeatureFlags {
   /** The declared flags. */
   get registry(): FlagRegistry {
     return this.#options.registry
+  }
+
+  /** When the service was built (ISO 8601): the admin flag rows' time when nothing overrode them. */
+  get bootedAt(): string {
+    return this.#bootedAt
   }
 
   /** Does the app use tenancy (tenant and per-tenant user overrides)? */
@@ -250,60 +280,76 @@ export class FeatureFlags {
   }
 
   /**
-   * Set an override (trusted code: no permission check). Emits `feature_flag.changed`.
+   * Set an override (trusted code: no permission check). Emits `feature_flags.changed` and logs the
+   * change, unless the override already held this value and lock.
    *
-   * @throws FeatureFlagsError `feature_flags_unknown_flag`, `feature_flags_validation_failed`,
-   * `feature_flags_tenant_required`, `feature_flags_tenant_mismatch`
+   * @throws FeatureFlagsError `feature_flags_unknown_flag`, `feature_flags_validation_failed` (a value
+   * the flag refuses, `locked` outside the global scope, a tenant or user override of a flag that is
+   * not `tenantOverridable` with tenancy on), `feature_flags_tenant_required`,
+   * `feature_flags_tenant_mismatch`
    * @example
    * await flags.set(checkoutTheme, { scope: 'tenant' }, 'blue')
+   * await flags.set(newCheckout, { scope: 'global' }, false, { locked: true }) // kill switch
    */
   set<F extends Flag>(
     flag: F,
     target: OverrideTarget,
     value: FlagValueOf<F>,
-    options?: WriteOptions,
+    options?: SetOptions,
   ): Promise<SetResult>
   set(
     flag: string,
     target: OverrideTarget,
     value: FlagValue,
-    options?: WriteOptions,
+    options?: SetOptions,
   ): Promise<SetResult>
   async set(
     flag: Flag | string,
     target: OverrideTarget,
     value: FlagValue,
-    options: WriteOptions = {},
+    options: SetOptions = {},
   ): Promise<SetResult> {
     const definition = pick(this.registry, flag)
-    if (!accepts(definition, value)) throw invalid([issue(['value'], 'invalid_value')])
+    const issues: ValidationIssue[] = []
+    if (!accepts(definition, value)) issues.push(issue(['value'], 'invalid_value'))
+    // Three-valued: undefined keeps an existing override's lock (see SetOptions.locked).
+    const locked: unknown = options.locked
+    if (locked !== undefined && typeof locked !== 'boolean')
+      issues.push(issue(['locked'], 'invalid_type', {}, 'locked'))
+    else if (locked === true && target.scope !== 'global')
+      issues.push(issue(['locked'], 'locked_not_allowed'))
+    if (issues.length > 0) throw invalid(issues)
     const stored = checkTarget(target, this.rules)
-    const { record, previous } = await this.#options.store.set(
+    // A tenant-table row of any other flag would be ignored by resolution: refuse it instead.
+    if (stored.table === 'tenant' && this.tenancy && !definition.tenantOverridable)
+      throw invalid([issue(['scope'], 'not_tenant_overridable')])
+    const { record, previous, changed } = await this.#options.store.set(
       placeOf(stored),
       definition.name,
       stored.scope,
       stored.id,
       encodeValue(value),
+      typeof locked === 'boolean' ? locked : undefined,
     )
     const before = previous === undefined ? undefined : decodeValue(definition, previous)
-    await emit(
-      this.#options.events?.(),
-      this.#options.logger,
-      FEATURE_EVENTS.changed,
-      {
+    if (changed)
+      await emit(this.#emitDeps(), FEATURE_EVENTS.changed, {
+        eventId: this.#options.ids(),
         flag: definition.name,
         scope: stored.scope,
         scopeId: stored.id,
         value,
         previous: before ?? null,
-      },
-      { tenantId: stored.tenant, actor: options.actor },
-    )
-    return { record, previous: before }
+        locked: record.locked,
+        tenantId: stored.table === 'tenant' ? (stored.tenant ?? null) : null,
+        ...(options.actor === undefined ? {} : { actor: options.actor }),
+      })
+    return { record, previous: before, changed }
   }
 
   /**
-   * Remove an override (idempotent). Emits `feature_flag.cleared` when there was one.
+   * Remove an override (idempotent). Emits `feature_flags.cleared` and logs the change when there
+   * was one.
    *
    * @returns whether an override was removed
    * @example
@@ -323,18 +369,15 @@ export class FeatureFlags {
       stored.id,
     )
     if (previous === undefined) return false
-    await emit(
-      this.#options.events?.(),
-      this.#options.logger,
-      FEATURE_EVENTS.cleared,
-      {
-        flag: definition.name,
-        scope: stored.scope,
-        scopeId: stored.id,
-        previous: decodeValue(definition, previous) ?? null,
-      },
-      { tenantId: stored.tenant, actor: options.actor },
-    )
+    await emit(this.#emitDeps(), FEATURE_EVENTS.cleared, {
+      eventId: this.#options.ids(),
+      flag: definition.name,
+      scope: stored.scope,
+      scopeId: stored.id,
+      previous: decodeValue(definition, previous) ?? null,
+      tenantId: stored.table === 'tenant' ? (stored.tenant ?? null) : null,
+      ...(options.actor === undefined ? {} : { actor: options.actor }),
+    })
     return true
   }
 
@@ -380,10 +423,21 @@ export class FeatureFlags {
    * One override by id in a place.
    *
    * @example
-   * await flags.override({ table: 'global' }, 3)
+   * await flags.override({ table: 'global' }, '0193…')
    */
-  override(place: Place, id: number): Promise<OverrideRecord | undefined> {
+  override(place: Place, id: string): Promise<OverrideRecord | undefined> {
     return this.#options.store.find(place, id)
+  }
+
+  /**
+   * The newest change time (ISO 8601) of each of `flags` that has an override in a place (the admin
+   * flag rows' `updatedAt`).
+   *
+   * @example
+   * await flags.latest({ table: 'global' }, ['new-checkout'])
+   */
+  latest(place: Place, flags: readonly string[]): Promise<ReadonlyMap<string, string>> {
+    return this.#options.store.latest(place, flags)
   }
 
   /**
@@ -398,6 +452,15 @@ export class FeatureFlags {
     const given = options.flags === undefined ? undefined : new Set(options.flags)
     const stale = (name: string): boolean =>
       given === undefined ? this.registry.get(name) === undefined : given.has(name)
+    // Checked before anything is removed: with tenancy, a run without a tenant is refused whole.
+    let tenant: string | undefined
+    if (this.tenancy) {
+      tenant = checkScope(
+        options.tenant === undefined ? {} : { tenant: options.tenant },
+        this.rules,
+      ).tenant
+      if (tenant === undefined) throw new FeatureFlagsError('feature_flags_tenant_required')
+    }
     const purged = new Set<string>()
     const tracked = (name: string): boolean => {
       const yes = stale(name)
@@ -405,23 +468,20 @@ export class FeatureFlags {
       return yes
     }
     let removed = await this.#options.store.purge({ table: 'global' }, tracked)
-    let tenantPurged = false
-    if (this.tenancy) {
-      const tenant = checkScope(
-        options.tenant === undefined ? {} : { tenant: options.tenant },
-        this.rules,
-      ).tenant
-      if (tenant !== undefined) {
-        removed += await this.#options.store.purge({ table: 'tenant', tenant }, tracked)
-        tenantPurged = true
-      }
-    }
+    if (tenant !== undefined)
+      removed += await this.#options.store.purge({ table: 'tenant', tenant }, tracked)
     if (removed > 0)
-      await emit(this.#options.events?.(), this.#options.logger, FEATURE_EVENTS.purged, {
+      await emit(this.#emitDeps(), FEATURE_EVENTS.purged, {
+        eventId: this.#options.ids(),
         flags: [...purged].sort(),
         removed,
+        tenantId: tenant ?? null,
       })
-    return { removed, tenantPurged }
+    return { removed, tenantPurged: tenant !== undefined }
+  }
+
+  #emitDeps(): EmitDeps {
+    return { bus: this.#options.events?.(), logger: this.#options.logger }
   }
 }
 

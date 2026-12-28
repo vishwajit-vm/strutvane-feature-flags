@@ -1,10 +1,18 @@
 /**
  * The domain events the package emits after a change commits (RFC-0034 §4.4), on the framework's
- * event bus (`EventBusToken`; integration map mechanism 4).
+ * event bus (`EventBusToken`; integration map mechanism 4), plus one structured log line per change.
  *
- * Payloads carry flag names, scopes and ids only (never names or emails). A listener that throws
- * is logged and never undoes the write. The bus is in-process today; delivery through the outbox
- * comes with RFC-0006, and an audit trail (`@strutvane/activity-log`) can listen to these.
+ * - **One package namespace** (`feature_flags.*`, like `comments.*` and `logs.*`), so the names
+ *   never meet the framework's `<model>.*` events of an app model called `FeatureFlag`.
+ * - **`eventId`** is a UUIDv7, so consumers can deduplicate once the outbox (RFC-0006) delivers.
+ *   **`tenantId`** is always present (`null` for global-table writes). **`actor`** (id and type
+ *   only) is there when the change came over HTTP.
+ * - Payloads carry flag names, scopes and ids only (never names or emails).
+ *
+ * **Why a log line too:** the bus is in-process and at-most-once today, so a crash between the
+ * commit and the emit loses the event. The info line (flag, scope, scope id, actor id, tenant id)
+ * goes through the framework's logger either way. A listener that throws is logged and never undoes
+ * the write.
  *
  * @module
  */
@@ -15,36 +23,48 @@ import type { OverrideScope } from './scope.ts'
 
 /** The event names. */
 export const FEATURE_EVENTS: Readonly<{
-  changed: 'feature_flag.changed'
-  cleared: 'feature_flag.cleared'
+  changed: 'feature_flags.changed'
+  cleared: 'feature_flags.cleared'
   purged: 'feature_flags.purged'
 }> = Object.freeze({
-  changed: 'feature_flag.changed',
-  cleared: 'feature_flag.cleared',
+  changed: 'feature_flags.changed',
+  cleared: 'feature_flags.cleared',
   purged: 'feature_flags.purged',
 } as const)
 
+/** What every payload carries. */
+interface EventBase {
+  /** A UUIDv7: the same event delivered twice has the same id. */
+  readonly eventId: string
+  /** The tenant whose overrides changed; `null` for the global table. */
+  readonly tenantId: string | null
+  /** Who made the change (HTTP changes only). */
+  readonly actor?: ActorStamp
+}
+
 /**
- * `feature_flag.changed` (version 1): an override was set. `previous` is `null` when there was none.
+ * `feature_flags.changed` (version 1): an override was set. `previous` is `null` when there was none.
  *
  * @example
- * const payload: FlagChanged = { flag: 'new-checkout', scope: 'tenant', scopeId: '', value: true, previous: null }
+ * const payload: FlagChanged = { eventId: '0193…', flag: 'new-checkout', scope: 'tenant', scopeId: '', value: true, previous: null, locked: false, tenantId: '0193…' }
  */
-export interface FlagChanged {
+export interface FlagChanged extends EventBase {
   readonly flag: string
   readonly scope: OverrideScope
   readonly scopeId: string
   readonly value: boolean | string
   readonly previous: boolean | string | null
+  /** Is it a locked global override (the kill switch)? */
+  readonly locked: boolean
 }
 
 /**
- * `feature_flag.cleared` (version 1): an override was removed.
+ * `feature_flags.cleared` (version 1): an override was removed.
  *
  * @example
- * const payload: FlagCleared = { flag: 'new-checkout', scope: 'user', scopeId: '42', previous: true }
+ * const payload: FlagCleared = { eventId: '0193…', flag: 'new-checkout', scope: 'user', scopeId: '42', previous: true, tenantId: null }
  */
-export interface FlagCleared {
+export interface FlagCleared extends EventBase {
   readonly flag: string
   readonly scope: OverrideScope
   readonly scopeId: string
@@ -55,37 +75,44 @@ export interface FlagCleared {
  * `feature_flags.purged` (version 1): overrides of these flags were removed.
  *
  * @example
- * const payload: FlagsPurged = { flags: ['old-banner'], removed: 3 }
+ * const payload: FlagsPurged = { eventId: '0193…', flags: ['old-banner'], removed: 3, tenantId: null }
  */
-export interface FlagsPurged {
+export interface FlagsPurged extends EventBase {
   readonly flags: readonly string[]
   readonly removed: number
 }
 
-/** Who caused a change, and in which tenant. */
-export interface EventContext {
-  readonly tenantId?: string | undefined
-  readonly actor?: ActorStamp | undefined
+/** What {@link emit} needs. */
+export interface EmitDeps {
+  readonly bus: EventBus<Record<string, unknown>> | undefined
+  readonly logger: Logger
 }
 
+/** The log line of each event (fixed text; the fields say what changed). */
+const LOG_LINES: Readonly<Record<string, string>> = Object.freeze({
+  [FEATURE_EVENTS.changed]: 'feature-flags: an override was set',
+  [FEATURE_EVENTS.cleared]: 'feature-flags: an override was cleared',
+  [FEATURE_EVENTS.purged]: 'feature-flags: overrides were purged',
+})
+
 /**
- * Emit one event; listener errors and a failing bus are logged, never thrown.
+ * Log one change and emit its event; listener errors and a failing bus are logged, never thrown.
  *
  * @example
- * await emit(bus, logger, FEATURE_EVENTS.changed, payload, { tenantId })
+ * await emit({ bus, logger }, FEATURE_EVENTS.changed, payload)
  */
 export async function emit(
-  bus: EventBus<Record<string, unknown>> | undefined,
-  logger: Logger,
+  deps: EmitDeps,
   type: string,
   payload: FlagChanged | FlagCleared | FlagsPurged,
-  context: EventContext = {},
 ): Promise<void> {
+  const { bus, logger } = deps
+  logger.info(LOG_LINES[type] ?? 'feature-flags: a change', logFields(payload))
   if (bus === undefined) return
   try {
     const result = await bus.emit(type, payload, {
-      ...(context.tenantId === undefined ? {} : { tenantId: context.tenantId }),
-      ...(context.actor === undefined ? {} : { actor: context.actor }),
+      ...(payload.tenantId === null ? {} : { tenantId: payload.tenantId }),
+      ...(payload.actor === undefined ? {} : { actor: payload.actor }),
     })
     for (const error of result.errors)
       logger.warn('feature-flags: an event listener failed', {
@@ -97,5 +124,22 @@ export async function emit(
       event: type,
       error: errorName(error),
     })
+  }
+}
+
+/** The fields of a change's log line: names and ids only, never values of other records. */
+function logFields(payload: FlagChanged | FlagCleared | FlagsPurged): Record<string, unknown> {
+  const common = {
+    eventId: payload.eventId,
+    tenantId: payload.tenantId,
+    actorId: payload.actor?.id ?? null,
+  }
+  if ('flags' in payload) return { ...common, flags: payload.flags, removed: payload.removed }
+  return {
+    ...common,
+    flag: payload.flag,
+    scope: payload.scope,
+    scopeId: payload.scopeId,
+    ...('locked' in payload ? { locked: payload.locked } : {}),
   }
 }

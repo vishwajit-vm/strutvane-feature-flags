@@ -36,6 +36,14 @@ export interface RowQuery {
   limit(count: number): RowQuery
   get(): Promise<OverrideRow[]>
   first(): Promise<OverrideRow | undefined>
+  /** Grouped aggregates in one statement (RFC-0014); `values` come from `max()` and friends. */
+  aggregate(
+    spec: {
+      readonly by: Readonly<Record<string, string>>
+      readonly values: Readonly<Record<string, unknown>>
+    },
+    options?: { readonly maxGroups?: number },
+  ): Promise<readonly Readonly<Record<string, unknown>>[]>
 }
 
 /** A column of the app's schema snapshot, as far as this package reads it. */

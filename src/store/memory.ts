@@ -2,8 +2,9 @@
  * `MemoryFeatureStore`: overrides in process memory, for tests and `APP_ENV=testing`.
  *
  * Same semantics as the database store (one override per key, tenants kept apart, idempotent
- * writes), so app tests that use it exercise the same resolution. It forgets everything when the
- * process ends, which is why the provider refuses it in production.
+ * writes, UUIDv7 ids, exact comparison of names and ids), so app tests that use it exercise the
+ * same resolution. It forgets everything when the process ends, which is why the provider allows
+ * it only in testing, local and development.
  *
  * @module
  */
@@ -16,33 +17,41 @@ import {
   type OverridePage,
   type OverrideRecord,
   type Place,
+  type StoreSetResult,
 } from './types.ts'
 
-interface Bucket {
-  next: number
-  readonly rows: Map<number, OverrideRecord>
+/**
+ * What the memory store needs.
+ *
+ * @example
+ * new MemoryFeatureStore({ now: Date.now, ids: uuidv7 })
+ */
+export interface MemoryStoreOptions {
+  /** The clock (epoch ms) used for `createdAt` / `updatedAt`. */
+  readonly now: () => number
+  /** Override ids: the framework's UUIDv7 generator (`IdGeneratorToken`). */
+  readonly ids: () => string
 }
 
 /**
  * The in-memory store.
  *
  * @example
- * const store = new MemoryFeatureStore()
- * await store.set({ table: 'global' }, 'new-checkout', 'global', '', 'true')
+ * const store = new MemoryFeatureStore({ now: Date.now, ids: uuidv7 })
+ * await store.set({ table: 'global' }, 'new-checkout', 'global', '', 'true', false)
  */
 export class MemoryFeatureStore implements FeatureStore {
-  readonly #places = new Map<string, Bucket>()
-  readonly #now: () => number
+  readonly #places = new Map<string, Map<string, OverrideRecord>>()
+  readonly #options: MemoryStoreOptions
 
-  /** @param now the clock (epoch ms) used for `createdAt` / `updatedAt` */
-  constructor(now: () => number = Date.now) {
-    this.#now = now
+  constructor(options: MemoryStoreOptions) {
+    this.#options = options
   }
 
   async load(place: Place, keys: LoadKeys): Promise<OverrideRecord[]> {
     const flags = new Set(keys.flags)
     const out: OverrideRecord[] = []
-    for (const row of this.#bucket(place).rows.values()) {
+    for (const row of this.#rows(place).values()) {
       if (!flags.has(row.flag)) continue
       const applies =
         row.scope === 'global' ||
@@ -61,27 +70,36 @@ export class MemoryFeatureStore implements FeatureStore {
     scope: OverrideScope,
     scopeId: string,
     value: string,
-  ): Promise<{ readonly record: OverrideRecord; readonly previous: string | undefined }> {
-    const bucket = this.#bucket(place)
-    const at = new Date(this.#now()).toISOString()
-    const existing = this.#match(bucket, flag, scope, scopeId)
+    locked: boolean | undefined,
+  ): Promise<StoreSetResult> {
+    const rows = this.#rows(place)
+    const at = new Date(this.#options.now()).toISOString()
+    const existing = this.#match(rows, flag, scope, scopeId)
+    const lock = place.table === 'global' && (locked ?? existing?.locked ?? false)
     if (existing !== undefined) {
-      const record: OverrideRecord = Object.freeze({ ...existing, value, updatedAt: at })
-      bucket.rows.set(existing.id, record)
-      return { record, previous: existing.value }
+      if (existing.value === value && existing.locked === lock)
+        return { record: existing, previous: existing.value, changed: false }
+      const record: OverrideRecord = Object.freeze({
+        ...existing,
+        value,
+        locked: lock,
+        updatedAt: at,
+      })
+      rows.set(existing.id, record)
+      return { record, previous: existing.value, changed: true }
     }
-    bucket.next += 1
     const record: OverrideRecord = Object.freeze({
-      id: bucket.next,
+      id: this.#options.ids(),
       flag,
       scope,
       scopeId,
       value,
+      locked: lock,
       createdAt: at,
       updatedAt: at,
     })
-    bucket.rows.set(record.id, record)
-    return { record, previous: undefined }
+    rows.set(record.id, record)
+    return { record, previous: undefined, changed: true }
   }
 
   async remove(
@@ -90,61 +108,73 @@ export class MemoryFeatureStore implements FeatureStore {
     scope: OverrideScope,
     scopeId: string,
   ): Promise<string | undefined> {
-    const bucket = this.#bucket(place)
-    const existing = this.#match(bucket, flag, scope, scopeId)
+    const rows = this.#rows(place)
+    const existing = this.#match(rows, flag, scope, scopeId)
     if (existing === undefined) return undefined
-    bucket.rows.delete(existing.id)
+    rows.delete(existing.id)
     return existing.value
   }
 
   async list(place: Place, query: OverrideListQuery): Promise<OverridePage> {
-    const rows = [...this.#bucket(place).rows.values()]
+    const { cursor } = query
+    const rows = [...this.#rows(place).values()]
       .filter(
         (row) =>
           (query.flag === undefined || row.flag === query.flag) &&
           (query.scope === undefined || row.scope === query.scope) &&
-          (query.cursor === undefined || row.id < query.cursor),
+          (cursor === undefined || row.id < cursor),
       )
-      .sort((a, b) => b.id - a.id)
+      .sort((a, b) => (a.id < b.id ? 1 : a.id > b.id ? -1 : 0))
     const data = rows.slice(0, query.limit)
     const last = data.at(-1)
     return { data, next: rows.length > query.limit && last !== undefined ? last.id : undefined }
   }
 
-  async find(place: Place, id: number): Promise<OverrideRecord | undefined> {
-    return this.#bucket(place).rows.get(id)
+  async find(place: Place, id: string): Promise<OverrideRecord | undefined> {
+    return this.#rows(place).get(id)
+  }
+
+  async latest(place: Place, flags: readonly string[]): Promise<ReadonlyMap<string, string>> {
+    const wanted = new Set(flags)
+    const out = new Map<string, string>()
+    for (const row of this.#rows(place).values()) {
+      if (!wanted.has(row.flag) || row.updatedAt === null) continue
+      const seen = out.get(row.flag)
+      if (seen === undefined || row.updatedAt > seen) out.set(row.flag, row.updatedAt)
+    }
+    return out
   }
 
   async purge(place: Place, stale: (flag: string) => boolean): Promise<number> {
-    const bucket = this.#bucket(place)
+    const rows = this.#rows(place)
     let removed = 0
-    for (const [id, row] of bucket.rows)
+    for (const [id, row] of rows)
       if (stale(row.flag)) {
-        bucket.rows.delete(id)
+        rows.delete(id)
         removed += 1
       }
     return removed
   }
 
-  #bucket(place: Place): Bucket {
+  #rows(place: Place): Map<string, OverrideRecord> {
     // Tenant ids compare case-insensitively (UUIDs), like the database's tenant column does for
     // the ids the framework hands out.
     const key = place.table === 'global' ? 'global' : `tenant:${place.tenant.toLowerCase()}`
-    let bucket = this.#places.get(key)
-    if (bucket === undefined) {
-      bucket = { next: 0, rows: new Map() }
-      this.#places.set(key, bucket)
+    let rows = this.#places.get(key)
+    if (rows === undefined) {
+      rows = new Map()
+      this.#places.set(key, rows)
     }
-    return bucket
+    return rows
   }
 
   #match(
-    bucket: Bucket,
+    rows: ReadonlyMap<string, OverrideRecord>,
     flag: string,
     scope: OverrideScope,
     scopeId: string,
   ): OverrideRecord | undefined {
-    for (const row of bucket.rows.values())
+    for (const row of rows.values())
       if (row.flag === flag && row.scope === scope && row.scopeId === scopeId) return row
     return undefined
   }
