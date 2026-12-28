@@ -176,7 +176,13 @@ export class ScopedFeatures {
    * await view.explain(newCheckout) // { value: true, source: 'rollout' }
    */
   explain(flag: Flag | string): Promise<Explained> {
-    const definition = pick(this.#deps.registry, flag)
+    let definition: Flag
+    try {
+      definition = pick(this.#deps.registry, flag)
+    } catch (error) {
+      // A promise either way: an unknown flag rejects, like every other failure here.
+      return Promise.reject(error)
+    }
     let answer = this.#memo.get(definition.name)
     if (answer === undefined) {
       answer = this.#explain(definition)

@@ -111,6 +111,9 @@ const TENANT_COLUMN = /^[a-z][a-z0-9_]{0,62}$/
  * tenant on every statement, its unique index becomes per tenant, and PostgreSQL enables row-level
  * security for it (ADR-0007).
  *
+ * Index names are given explicitly: the conventional names of the tenant table pass PostgreSQL's
+ * 63-character limit.
+ *
  * `scope_id` is `''` for global and tenant overrides rather than NULL: a unique index treats NULLs
  * as distinct on every engine, so two global overrides of one flag could be stored.
  *
@@ -135,8 +138,8 @@ export function migrationSource(tenancy: boolean, column = 'tenant_id'): string 
         t.string('scope_id', 128).default('')
         t.string('value', 64)
         t.timestamps()
-        t.unique(['flag', 'scope_type', 'scope_id'])
-        t.index(['scope_type', 'scope_id'])
+        t.unique(['flag', 'scope_type', 'scope_id'], 'tenant_ff_overrides_flag_scope_unique')
+        t.index(['scope_type', 'scope_id'], 'tenant_ff_overrides_scope_index')
       },
       { internal: true },
     )
@@ -159,8 +162,8 @@ export default migration({
         t.string('scope_id', 128).default('')
         t.string('value', 64)
         t.timestamps()
-        t.unique(['flag', 'scope_type', 'scope_id'])
-        t.index(['scope_type', 'scope_id'])
+        t.unique(['flag', 'scope_type', 'scope_id'], 'ff_overrides_flag_scope_unique')
+        t.index(['scope_type', 'scope_id'], 'ff_overrides_scope_index')
       },
       { global: true, internal: true },
     )

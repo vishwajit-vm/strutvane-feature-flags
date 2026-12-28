@@ -190,7 +190,7 @@ export class FeatureFlags {
    */
   value<F extends Flag>(flag: F, scope?: FeatureScope): Promise<FlagValueOf<F>>
   value(flag: string, scope?: FeatureScope): Promise<FlagValue>
-  value(flag: Flag | string, scope?: FeatureScope): Promise<FlagValue> {
+  async value(flag: Flag | string, scope?: FeatureScope): Promise<FlagValue> {
     return this.for(scope)
       .explain(flag)
       .then((answer) => answer.value)
@@ -202,7 +202,7 @@ export class FeatureFlags {
    * @example
    * await flags.active(newCheckout, { user: 42 })
    */
-  active(flag: BooleanFlag | string, scope?: FeatureScope): Promise<boolean> {
+  async active(flag: BooleanFlag | string, scope?: FeatureScope): Promise<boolean> {
     return this.for(scope).active(flag)
   }
 
@@ -212,7 +212,7 @@ export class FeatureFlags {
    * @example
    * await flags.is(checkoutTheme, 'blue', { tenant })
    */
-  is<F extends VariantFlag<string>>(
+  async is<F extends VariantFlag<string>>(
     flag: F,
     variant: FlagValueOf<F>,
     scope?: FeatureScope,
@@ -226,7 +226,7 @@ export class FeatureFlags {
    * @example
    * await flags.explain(newCheckout, { user: 42 }) // { value: true, source: 'rollout' }
    */
-  explain(flag: Flag | string, scope?: FeatureScope): Promise<Explained> {
+  async explain(flag: Flag | string, scope?: FeatureScope): Promise<Explained> {
     return this.for(scope).explain(flag)
   }
 
