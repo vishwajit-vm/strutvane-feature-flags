@@ -13,12 +13,14 @@
 ## What you get
 
 - **`defineFlag`**: boolean flags and variant flags (`'control' | 'blue' | 'green'`), typed from the declaration, checked when declared.
-- **Overrides** per user, team, plan or globally, kept in the database (an in-memory store for tests). Resolution order: user → team → plan → global → the flag's own `resolve()` → its rollout → its default.
+- **Overrides** per user, team, plan or globally, kept in the database (an in-memory store for tests). Resolution order: a **locked** global override (the platform's kill switch) → user → team → plan → global → the flag's own `resolve()` (250 ms budget) → its rollout → its default.
+- **Teams decide only what you let them:** with tenancy on, team and per-team user overrides apply only to flags declared `tenantOverridable: true`, so a team admin can never lift a plan gate or a lock.
 - **Deterministic rollouts**: `rollout: { by: 'user', percent: 20 }` puts the same user in the same bucket on every machine (SHA-256 of salt, kind and id); raising the percent only adds users.
 - **One read per request**: `Feature.forRequest(ctx)` loads every override that can apply in at most two queries and memoizes the answers for the request.
 - **A JSON API** under `/api/_features`: the signed-in user's **client** flags for the browser (never server-only ones), and an admin API to list flags and overrides and to set or clear them. Deny by default.
 - **Two admin screens** (flags, overrides) through the framework's screen registry, drawn by `@strutvane/ui`.
-- **Events** `feature_flag.changed`, `feature_flag.cleared`, `feature_flags.purged`, and `node strut features:purge`.
+- **Events** `feature_flags.changed`, `feature_flags.cleared`, `feature_flags.purged` (each with a UUIDv7 `eventId` and the `tenantId`), one info log line per change, and `node strut features:purge`.
+- **Fails safe:** if overrides can't be read, every flag answers its declared default (never a rollout a global override was holding back); a table whose migration never ran holds no rows, so code decides for it while the other table's overrides (a lock among them) still apply.
 
 ## Install
 
@@ -27,7 +29,9 @@ node strut install:feature-flags      # --tenancy / --no-tenancy to override det
 node strut migrate
 ```
 
-It writes `config/feature-flags.ts`, `app/features/index.ts` (your flags), `app/providers/features.provider.ts` (binds them), the migration (a second, per-team table when the app has tenancy) and `FEATURE_FLAGS_STORE=database` in `.env` and `.env.example`, and lists the providers and the config. Running it twice changes nothing.
+It writes `config/feature-flags.ts`, `app/features/index.ts` (your flags), `app/providers/features.provider.ts` (binds them), the migration (a second, per-team table when the app has tenancy) and `FEATURE_FLAGS_STORE=database` in `.env` and `.env.example`, and lists the providers and the config. With `@strutvane/auth` it adds `feature_flags` to `wildcardExclude` in `config/auth.ts` and grants no role anything. It refuses, changing nothing, when the app already has a table named `feature_flag_overrides` or `tenant_feature_flag_overrides`. Running it twice changes nothing.
+
+**Databases:** SQLite and PostgreSQL. **MySQL and MariaDB are not supported in 0.1:** user ids must compare exactly (`Ab1` is not `ab1`), their default collations fold case, and the store contract hasn't run on them yet. The store already matches every row exactly in code and refuses an override that would collide by case, but use them only after the contract run.
 
 ## App code
 
@@ -37,7 +41,8 @@ import { defineFlag } from '@strutvane/feature-flags'
 
 export const newCheckout = defineFlag('new-checkout', {
   default: false,
-  client: true, // the browser may read it
+  client: true,            // the browser may read it
+  tenantOverridable: true, // a team admin may turn it on for their own team
   rollout: { by: 'user', percent: 20 },
 })
 export const checkoutTheme = defineFlag('checkout-theme', {
@@ -57,6 +62,8 @@ const flags = Feature.forRequest(ctx)                              // cached for
 await Feature.activate(newCheckout, { scope: 'tenant' })            // the current team
 await Feature.set(checkoutTheme, { scope: 'plan', plan: 'pro' }, 'green')
 await Feature.forget(newCheckout, { scope: 'user', user: 42 })
+await Feature.set(newCheckout, { scope: 'global' }, false, { locked: true }) // kill switch
+// A later write that doesn't name `locked` keeps the lock; unlock with `locked: false`.
 await Feature.explain(newCheckout, { user: 42 })                    // { value: true, source: 'rollout' }
 ```
 
@@ -69,12 +76,14 @@ Plans come from your billing code: bind `FeaturePlanResolverToken` (a function f
 | `GET /api/_features` | signed in (or `clientGuests: true`): `{ data: { <client flag>: value } }` |
 | `GET /api/_features/admin/flags`, `…/admin/flags/{flag}` | `feature_flags.view` |
 | `GET /api/_features/admin/overrides`, `…/admin/overrides/{id}` | `feature_flags.view` |
-| `PUT /api/_features/admin/flags/{flag}/overrides` `{ scope, id?, value }` | `feature_flags.update` |
+| `PUT /api/_features/admin/flags/{flag}/overrides` `{ scope, id?, value, locked? }` | `feature_flags.update` |
 | `DELETE /api/_features/admin/flags/{flag}/overrides?scope=&id=` | `feature_flags.update` (idempotent `204`) |
 
-Grant the two permissions **by exact name**: a platform role with a wildcard such as `*.update` would also reach `feature_flags.update`, and a global override switches a feature for every team. With `@strutvane/auth`, add `feature_flags` to `wildcardExclude` in `config/auth.ts` (the installer reminds you).
+Grant the two permissions **by exact name**: a platform role with a wildcard such as `*.update` would also reach `feature_flags.update`, and a global override switches a feature for every team. With `@strutvane/auth`, keep `feature_flags` in `wildcardExclude` in `config/auth.ts`: the installer adds it, and the app warns at boot when it is missing (for example when auth was installed afterwards).
 
-The permission is checked (with `{ flag, scope }` as context) before any flag or override is looked up, so a caller without it can't tell what exists. Where an admin works follows the request, never the body: outside a team, global and plan overrides (and per-user ones without tenancy); inside a team, that team's override and its users'. Errors are RFC 9457 problems with stable `feature_flags_*` codes.
+The permission is checked (with `{ flag, scope }` as context) before any flag or override is looked up, so a caller without it can't tell what exists. Where an admin works follows the request, never the body: outside a team, global (optionally `locked`) and plan overrides (and per-user ones without tenancy); inside a team, that team's override and its users', on `tenantOverridable` flags only. A tenant admin's write to a flag that isn't `tenantOverridable` answers `403` (an undeclared flag `404`). Override ids are UUIDv7 (keep the framework's default `IdGeneratorToken`). Errors are RFC 9457 problems with stable `feature_flags_*` codes.
+
+`node strut features:purge` removes overrides of flags no longer declared (or `--flag=a,b`). With tenancy, `--tenant=<id>` is required: run it once per team.
 
 ## Not in 0.1
 

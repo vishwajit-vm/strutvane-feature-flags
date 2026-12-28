@@ -8,7 +8,7 @@ Project memory for Claude Code in this repository. Keep it short, accurate and c
 
 ## What this repo is
 
-Typed feature flags for Strutvane apps (Laravel Pennant): flags declared in code (`defineFlag`: boolean or variants), overrides per user, tenant, plan or globally in the database, deterministic percentage rollouts, per-request caching, a client and an admin JSON API, admin screens through the framework's screen registry, change events and `features:purge`. An **add-on**: depends only on `@strutvane/framework` (peer + dev, `^0.5.0`; dev pinned to 0.5.8) through its public subpaths, never on another add-on. Design: hub RFC-0034.
+Typed feature flags for Strutvane apps (Laravel Pennant): flags declared in code (`defineFlag`: boolean or variants), overrides per user, tenant, plan or globally in the database, deterministic percentage rollouts, per-request caching, a client and an admin JSON API, admin screens through the framework's screen registry, change events and `features:purge`. An **add-on**: depends only on `@strutvane/framework` (peer + dev, `^0.5.0`; dev pinned to 0.5.8) through its public subpaths, never on another add-on. Design: hub RFC-0034 (accepted in hub#92, decision #163).
 
 ## Status
 
@@ -21,8 +21,8 @@ Typed feature flags for Strutvane apps (Laravel Pennant): flags declared in code
 
 ## Code map (`src/`)
 
-- `define.ts` (`defineFlag`, value encoding), `registry.ts` (declared flags), `rollout.ts` (SHA-256 buckets), `scope.ts` (scopes and override targets, tenant guard), `view.ts` (`ScopedFeatures`: one scope's answers, resolution order, plan resolver), `service.ts` (`FeatureFlags`), `facade.ts` (`Feature`, `features()`).
+- `budget.ts` (`withBudget`: time budgets for resolvers and permission checks), `define.ts` (`defineFlag`, `tenantOverridable`, value encoding), `registry.ts` (declared flags), `rollout.ts` (SHA-256 buckets), `scope.ts` (scopes and override targets, tenant guard), `view.ts` (`ScopedFeatures`: one scope's answers, resolution order, plan resolver), `service.ts` (`FeatureFlags`), `facade.ts` (`Feature`, `features()`).
 - `store/` (`types.ts` contract, `memory.ts`, `database.ts` over the two tables through `orm.ts`, the one audited `Model` cast).
 - `access.ts` (area of a request, deny-by-default permission check), `http/` (handlers, strict query and body parsers, views, RFC 9457 responses).
-- `screens.ts` + `messages.ts` (two read-only `table-timeline` screens, catalog labels), `events.ts`, `commands.ts` (`features:purge`), `provider.ts`, `installer.ts` + `install/stubs.ts`.
-- Tests: `test/helpers/app.ts` boots a real Application on SQLite or PGlite (runtime role for RLS); suites per area (`service`, `http`, `rls`, `provider`, `installer`, `access`, `units`, `types.test-d`).
+- `screens.ts` + `messages.ts` (two read-only `table-timeline` screens, catalog labels), `events.ts`, `commands.ts` (`features:purge`), `provider.ts` (also the boot warning when auth's `wildcardExclude` misses the permissions), `installer.ts` + `install/stubs.ts`, `install/clash.ts` (table-name clash refusal), `install/auth.ts` (the one comment-aware edit of `config/auth.ts`).
+- Tests: `test/helpers/app.ts` boots a real Application on SQLite or PGlite (runtime role for RLS); suites per area (`service`, `http`, `rls`, `provider`, `installer`, `access`, `units`, `types.test-d`), `accepted` (the RFC-0034 acceptance amendments and the security follow-ups) and `exact-match` (the database store on a case-folding fake engine).
