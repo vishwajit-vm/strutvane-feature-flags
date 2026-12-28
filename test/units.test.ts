@@ -270,7 +270,7 @@ describe('scopes and targets', () => {
       fc.property(fc.string({ maxLength: 200 }), (raw) => {
         try {
           const checked = checkScope({ user: raw }, { tenancy: false, plans: null })
-          expect(checked.user).toMatch(/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/)
+          expect(checked.user).toMatch(/^[A-Za-z0-9][A-Za-z0-9_.:|-]{0,127}$/)
         } catch (error) {
           expect(error).toBeInstanceOf(FeatureFlagsError)
         }

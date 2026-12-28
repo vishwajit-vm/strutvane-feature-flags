@@ -80,6 +80,10 @@ export const installer: DevkitInstaller = {
     ctx.log.info(
       'Declare flags in app/features/index.ts; grant feature_flags.view / feature_flags.update to the roles that manage them.',
     )
+    // A global override switches a feature for every team: keep wildcard roles away from it.
+    ctx.log.warn(
+      "Grant feature_flags.* by exact name only: with @strutvane/auth, add 'feature_flags' to wildcardExclude in config/auth.ts, or a role with '*.update' can change global overrides.",
+    )
   },
   async uninstall(ctx: DevkitInstallContext): Promise<void> {
     await ctx.app.removeProvider(PROVIDER)

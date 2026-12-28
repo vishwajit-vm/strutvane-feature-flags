@@ -23,9 +23,10 @@ export const PLAN_NAME: RegExp = /^[a-z][a-z0-9_-]{0,63}$/
 
 /**
  * A user id in a scope or an override: what the identity layer uses as `Actor.id` (an integer, a
- * UUID, a prefixed id). Never an email address (`@` is refused), at most 128 characters.
+ * UUID, a prefixed id, an OIDC subject such as `google-oauth2|123`). Never an email address (`@`
+ * is refused), at most 128 characters.
  */
-export const USER_ID: RegExp = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/
+export const USER_ID: RegExp = /^[A-Za-z0-9][A-Za-z0-9_.:|-]{0,127}$/
 
 /** A tenant id: a UUID, the framework's rule for tenant ids. */
 export const TENANT_ID: RegExp = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i

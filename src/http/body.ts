@@ -35,9 +35,9 @@ export function parseOverrideBody(raw: unknown): OverrideBody {
     throw invalid([issue([], 'invalid_type', {}, 'body')])
   const body = raw as Readonly<Record<string, unknown>>
   const issues: ValidationIssue[] = []
-  for (const key of Object.keys(body))
-    if (!(KEYS as readonly string[]).includes(key))
-      issues.push(issue([key.slice(0, 64)], 'unknown_key'))
+  // One issue for any unknown keys, at the body itself: their names are input and never echoed.
+  if (Object.keys(body).some((key) => !(KEYS as readonly string[]).includes(key)))
+    issues.push(issue([], 'unknown_key'))
   const scope = OVERRIDE_SCOPES.find((item) => item === body['scope'])
   if (scope === undefined)
     issues.push(

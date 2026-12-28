@@ -40,9 +40,10 @@ describe('provider', () => {
   })
 
   it("refuses store 'memory' in production, and uses it in tests", async () => {
-    await expect(
-      flagsApp({ settings: { store: 'memory' }, environment: 'production' }),
-    ).rejects.toThrow(/store 'memory' is for tests/)
+    for (const environment of ['production', 'staging', 'prod'])
+      await expect(flagsApp({ settings: { store: 'memory' }, environment })).rejects.toThrow(
+        /store 'memory' is for tests/,
+      )
     const t = await flagsApp({ settings: { store: 'memory' }, tables: false })
     await t.as(undefined, async (flags) => {
       await flags.set(theme, { scope: 'global' }, 'blue')

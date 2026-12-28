@@ -14,7 +14,7 @@
  *
  * Failure scenarios:
  * - **Invalid `config/feature-flags.ts`, or an invalid flag list:** the boot fails naming it.
- * - **`store: 'memory'` in production:** the boot fails (overrides would vanish on restart and
+ * - **`store: 'memory'` outside testing, local or development:** the boot fails (overrides would vanish on restart and
  *   differ between processes).
  * - **No flags bound:** one warning at boot; `Feature.*` then throws `feature_flags_unknown_flag`
  *   for any name.
@@ -141,10 +141,13 @@ export class FeatureFlagsServiceProvider extends ServiceProvider {
   override boot(app: Application): void {
     const settings = this.#settings ?? resolveSettings(undefined)
     // In boot(): APP_ENV is only known once the app's config has loaded.
-    if (settings.store === 'memory' && app.environment.trim().toLowerCase() === 'production')
+    if (
+      settings.store === 'memory' &&
+      !MEMORY_ENVIRONMENTS.includes(app.environment.trim().toLowerCase())
+    )
       throw new FeatureFlagsError('feature_flags_invalid_config', {
         message:
-          "config/feature-flags.ts: store 'memory' is for tests; production needs 'database' (FEATURE_FLAGS_STORE=database).",
+          "config/feature-flags.ts: store 'memory' is for tests (APP_ENV testing, local or development); every other environment needs 'database' (FEATURE_FLAGS_STORE=database).",
       })
     const logger = app.make(LoggerToken).child({ module: 'feature-flags' })
     const service = app.make(FeatureFlagsToken)
@@ -177,6 +180,12 @@ export class FeatureFlagsServiceProvider extends ServiceProvider {
 }
 
 export default FeatureFlagsServiceProvider
+
+/**
+ * Where `store: 'memory'` is allowed. Everywhere else (production, staging, any other name) a
+ * toggle through the API would change one process only and vanish on restart.
+ */
+const MEMORY_ENVIRONMENTS: readonly string[] = ['testing', 'local', 'development']
 
 /** Does the app use tenancy (`config/tenancy.ts` saying `enabled: true`)? */
 function tenancyOn(app: Application): boolean {

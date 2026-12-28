@@ -90,6 +90,7 @@ describe('installer', () => {
       /\[AppServiceProvider, FeaturesProvider, FeatureFlagsServiceProvider\]/,
     )
     expect(read(root, 'config/index.ts')).toContain("import featureFlags from './feature-flags.ts'")
+    expect(read(root, CONFIG_PATH)).toContain('wildcardExclude')
     expect(installerDefault).toBe(installer)
   })
 

@@ -117,7 +117,7 @@ export const PROBLEMS: Readonly<Record<FeatureFlagsErrorCode, FeatureFlagsProble
 export const ISSUE_MESSAGES: Readonly<Record<string, string>> = Object.freeze({
   required: 'The :attribute is required.',
   invalid_type: 'The :attribute has the wrong type.',
-  unknown_key: 'This field is not accepted.',
+  unknown_key: 'Only the documented fields are accepted (scope, id and value).',
   too_long: 'The :attribute may have at most :max characters.',
   invalid_scope: 'The scope must be one of global, plan, tenant or user.',
   scope_not_available: 'This scope is not available in this app.',

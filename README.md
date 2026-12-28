@@ -72,6 +72,8 @@ Plans come from your billing code: bind `FeaturePlanResolverToken` (a function f
 | `PUT /api/_features/admin/flags/{flag}/overrides` `{ scope, id?, value }` | `feature_flags.update` |
 | `DELETE /api/_features/admin/flags/{flag}/overrides?scope=&id=` | `feature_flags.update` (idempotent `204`) |
 
+Grant the two permissions **by exact name**: a platform role with a wildcard such as `*.update` would also reach `feature_flags.update`, and a global override switches a feature for every team. With `@strutvane/auth`, add `feature_flags` to `wildcardExclude` in `config/auth.ts` (the installer reminds you).
+
 The permission is checked (with `{ flag, scope }` as context) before any flag or override is looked up, so a caller without it can't tell what exists. Where an admin works follows the request, never the body: outside a team, global and plan overrides (and per-user ones without tenancy); inside a team, that team's override and its users'. Errors are RFC 9457 problems with stable `feature_flags_*` codes.
 
 ## Not in 0.1

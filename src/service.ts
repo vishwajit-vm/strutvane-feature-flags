@@ -15,7 +15,7 @@
  *
  * @module
  */
-import type { ActorStamp, Logger } from '@strutvane/framework/contracts'
+import type { ActorStamp, Logger, ValidationIssue } from '@strutvane/framework/contracts'
 import type { EventBus } from '@strutvane/framework/core'
 import {
   accepts,
@@ -37,6 +37,7 @@ import {
   type OverrideTarget,
   type ScopeRules,
   type StoredTarget,
+  userId,
 } from './scope.ts'
 import type {
   FeatureStore,
@@ -176,10 +177,28 @@ export class FeatureFlags {
   forRequest(ctx: { readonly user: { readonly id: string | number } | null }): ScopedFeatures {
     let view = this.#requests.get(ctx)
     if (view === undefined) {
-      view = this.for(ctx.user === null ? {} : { user: ctx.user.id })
+      view = this.for(this.#requestScope(ctx.user))
       this.#requests.set(ctx, view)
     }
     return view
+  }
+
+  /**
+   * The signed-in user as a scope. An id the identity layer issues in a shape user overrides can't
+   * hold answers as "no user" (logged at most once a minute) rather than failing every request of
+   * that user: their flags then resolve without user overrides or a user rollout.
+   */
+  #requestScope(user: { readonly id: string | number } | null): FeatureScope {
+    if (user === null) return {}
+    const issues: ValidationIssue[] = []
+    const id = userId(user.id, ['user'], issues)
+    if (id !== undefined) return { user: id }
+    if (this.#deps.throttle.allow('request:user-id'))
+      this.#options.logger.warn(
+        'feature-flags: a signed-in user id has a shape user overrides cannot hold; answering without a user',
+        {},
+      )
+    return {}
   }
 
   /**

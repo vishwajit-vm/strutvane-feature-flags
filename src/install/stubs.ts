@@ -38,6 +38,10 @@ export const CONFIG_SOURCE: string = `// Feature flags (@strutvane/feature-flags
 // Who may read and change overrides through the API and the admin screens: the permissions below
 // (deny by default: grant them in your roles). Global and plan overrides can only be changed
 // outside a team; a team admin changes their own team's overrides only.
+//
+// Grant them by exact name. A platform role with a wildcard such as '*.update' would also reach
+// feature_flags.update, and a global override is a switch for every team: with @strutvane/auth,
+// add 'feature_flags' to wildcardExclude in config/auth.ts.
 import { defineConfig } from '@strutvane/framework'
 
 export default defineConfig((env) => ({

@@ -34,7 +34,7 @@ import {
   isTenantRequired,
 } from '../errors.ts'
 import { isFlagName } from '../names.ts'
-import type { OverrideScope, OverrideTarget } from '../scope.ts'
+import { OVERRIDE_SCOPES, type OverrideScope, type OverrideTarget } from '../scope.ts'
 import type { FeatureFlags } from '../service.ts'
 import type { FeatureFlagsSettings } from '../settings.ts'
 import { parseOverrideBody } from './body.ts'
@@ -134,7 +134,12 @@ export function createHandlers(options: HandlerOptions): FeatureFlagsHandlers {
         if (ctx.user === null && !settings.clientGuests)
           return problem('feature_flags_unauthenticated')
         parseNoQuery(ctx.query)
-        const view = ctx.user === null ? service.for({}) : service.forRequest(ctx)
+        // Guests get global answers only: never a tenant's overrides or its plan (a signed-out
+        // visitor on a tenant's host is not a member, and plan-based flags would reveal the plan).
+        const view =
+          ctx.user === null
+            ? service.for({ user: null, tenant: null, plan: null })
+            : service.forRequest(ctx)
         return json(200, { data: await view.client() })
       }),
 
@@ -167,24 +172,31 @@ export function createHandlers(options: HandlerOptions): FeatureFlagsHandlers {
       ),
 
     overrides: (ctx) =>
-      admin(ctx, 'view', async (_actor, area) => {
-        const query = parseOverrideQuery(ctx.query)
-        const result = await service.overrides(area.place, {
-          flag: query.flag,
-          scope: query.scope,
-          cursor: query.cursor,
-          limit: query.limit,
-        })
-        const data = result.data.map((record) => overrideView(record, service.registry))
-        return json(
-          200,
-          page<OverrideView>(
-            data,
-            query.limit,
-            result.next === undefined ? undefined : String(result.next),
-          ),
-        )
-      }),
+      admin(
+        ctx,
+        'view',
+        async (_actor, area) => {
+          const query = parseOverrideQuery(ctx.query)
+          const result = await service.overrides(area.place, {
+            flag: query.flag,
+            scope: query.scope,
+            cursor: query.cursor,
+            limit: query.limit,
+          })
+          const data = result.data.map((record) => overrideView(record, service.registry))
+          return json(
+            200,
+            page<OverrideView>(
+              data,
+              query.limit,
+              result.next === undefined ? undefined : String(result.next),
+            ),
+          )
+        },
+        // The filters as context, so a provider that reads it can limit a viewer to a flag or scope
+        // (a malformed query is refused after the check, by the parser).
+        () => listContext(ctx.query),
+      ),
 
     override: (ctx) =>
       admin(ctx, 'view', async (_actor, area) => {
@@ -277,6 +289,16 @@ export function targetOf(area: Area, scope: OverrideScope, id: string | undefine
       return area.tenant === undefined
         ? { scope: 'user', user: id }
         : { scope: 'user', user: id, tenant: area.tenant }
+  }
+}
+
+/** `GET /admin/overrides` filters as permission context: well-formed values only. */
+function listContext(query: URLSearchParams): Readonly<Record<string, unknown>> {
+  const flag = query.get('flag')
+  const scope = query.get('scope')
+  return {
+    ...(flag !== null && isFlagName(flag) ? { flag } : {}),
+    ...(scope !== null && OVERRIDE_SCOPES.some((item) => item === scope) ? { scope } : {}),
   }
 }
 

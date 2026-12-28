@@ -2,6 +2,7 @@
  * The JSON API, attack-style: deny by default, no enumeration, the request's area only, client
  * flags only to the browser, strict input, and problems in the RFC 9457 shape.
  */
+import { runWithTenant } from '@strutvane/framework/database'
 import { describe, expect, it } from 'vitest'
 import {
   actor,
@@ -41,6 +42,46 @@ describe('client flags', () => {
     expect((await open.json('GET', BASE)).body).toEqual({
       data: { 'checkout-theme': 'control', 'new-checkout': true },
     })
+  })
+
+  it('answers guests globally even on a tenant’s request: no tenant overrides, no plan', async () => {
+    let asked = 0
+    const t = await flagsApp({
+      tenancy: true,
+      settings: { clientGuests: true },
+      planResolver: async () => {
+        asked += 1
+        return 'pro'
+      },
+    })
+    await t.as(TENANT_A, (flags) => flags.activate(newCheckout, { scope: 'tenant' }))
+    await t.as(undefined, (flags) => flags.set(theme, { scope: 'plan', plan: 'pro' }, 'blue'))
+    const guest = await t.app.run(() =>
+      runWithTenant(TENANT_A, () =>
+        t.app.handle(new Request('http://localhost/api/_features'), {
+          testing: { withoutCsrf: true },
+        }),
+      ),
+    )
+    expect(await guest.json()).toEqual({
+      data: { 'checkout-theme': 'control', 'new-checkout': false },
+    })
+    expect(asked).toBe(0)
+  })
+
+  it('answers a user whose id overrides cannot hold without a user, instead of failing', async () => {
+    const t = await flagsApp()
+    await t.as(undefined, async (flags) => {
+      await flags.set(theme, { scope: 'user', user: 'google-oauth2|123' }, 'blue')
+    })
+    const oidc = await t.json('GET', BASE, { actor: actor('google-oauth2|123') })
+    expect((oidc.body['data'] as Record<string, unknown>)['checkout-theme']).toBe('blue')
+    const odd = await t.json('GET', BASE, { actor: actor('someone@example.com') })
+    expect(odd.status).toBe(200)
+    expect((odd.body['data'] as Record<string, unknown>)['checkout-theme']).toBe('control')
+    expect(t.logger.messages('warn')).toContain(
+      'feature-flags: a signed-in user id has a shape user overrides cannot hold; answering without a user',
+    )
   })
 
   it('refuses query parameters', async () => {
@@ -127,6 +168,19 @@ describe('admin: deny by default', () => {
       body: { scope: 'global', value: true },
     })
     expect(put.status).toBe(403)
+  })
+
+  it('passes the override list filters to the permission check', async () => {
+    const permissions = new RolePermissions()
+    const t = await flagsApp({ permissions })
+    await t.json('GET', `${BASE}/admin/overrides?flag=new-checkout&scope=plan`, { actor: viewer })
+    await t.json('GET', `${BASE}/admin/overrides?flag=BAD&scope=team`, { actor: viewer })
+    await t.json('GET', `${BASE}/admin/flags/new-checkout`, { actor: viewer })
+    expect(permissions.seen.map((c) => c.context)).toEqual([
+      { flag: 'new-checkout', scope: 'plan' },
+      {},
+      { flag: 'new-checkout' },
+    ])
   })
 
   it('passes the flag and scope to the permission check', async () => {
@@ -309,9 +363,11 @@ describe('admin: overrides', () => {
     expect(res.status).toBe(422)
     expect(res.body['code']).toBe('feature_flags_validation_failed')
     const fields = (res.body['issues'] as { field: string }[]).map((i) => i.field).sort()
-    expect(fields).toEqual(['extra', 'scope', 'value'])
+    // Unknown keys are one issue at the body: their names are input and never echoed.
+    expect(fields).toEqual(['', 'scope', 'value'])
     expect(JSON.stringify(res.body)).not.toContain('<script>')
     expect(JSON.stringify(res.body)).not.toContain('drop table')
+    expect(JSON.stringify(res.body)).not.toContain('extra')
     const wrongValue = await t.json('PUT', `${BASE}/admin/flags/checkout-theme/overrides`, {
       actor: editor,
       body: { scope: 'global', value: 'purple' },
