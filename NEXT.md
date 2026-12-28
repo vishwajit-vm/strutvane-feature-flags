@@ -9,12 +9,13 @@ Branch: `feat/feature-flags-0.1` (from `origin/main`, which held only README and
 
 - Security review (security-reviewer agent): 0 critical, 0 high, 2 medium, 2 low, 2 info; all addressed with regression tests (guests answer globally only; list filters reach the permission check; memory store only in testing/local/development; unknown body keys never echoed; OIDC-style user ids accepted and odd ids answered without a user; wildcard-grant guidance in the installer, config and README).
 
+- Gate after the review fixes (f071b25), `npm ci` then `npm run ci` 3x in a row, all green: 8 files, 143 tests each run; coverage 97.6 / 94.36 / 99.17 / 98.57 (statements / branches / functions / lines); build OK *(agent-reported)*. `npm audit --omit=dev --audit-level=high`: 0.
+
 ## Half-done
-- Gate 3x under lane b, then PR.
+- PR open, held until RFC-0034 is accepted.
 
 ## Next
-1. `npm ci`, then `npm run ci` 3x in a row.
-3. PR "feat: @strutvane/feature-flags 0.1 (RFC-0034)", held until RFC-0034 is accepted.
+1. After RFC-0034 is accepted: merge the PR, set up the npm trusted publisher and `RELEASE_ENABLED`, then the version PR.
 
 ## Framework gaps (RFC-0034 §11)
 No FeatureFlags contract/token in the framework; no request-scoped store (WeakMap per HttpContext instead); screens are read-only (toggles via the API); `timeField` is required (flags rows carry `updatedAt: null`); no bulk delete and an untyped `Model` cast (`src/orm.ts`); no tenant directory (purge takes `--tenant`); two `TenantRequiredError` classes (matched by name/code); installers can't ask questions (tenancy from flags or `config/tenancy.ts`); no shared cache (F16); `@strutvane/auth`'s `can()` drops the `context` argument (per-flag grants need a custom provider).
