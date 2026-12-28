@@ -18,3 +18,11 @@ Typed feature flags for Strutvane apps (Laravel Pennant): flags declared in code
 ## Commands
 
 - `npm run ci`: Biome → tsc → Vitest with coverage (90/90/85/90) → tsdown. No Docker: SQLite (`node:sqlite`) and PGlite run in process.
+
+## Code map (`src/`)
+
+- `define.ts` (`defineFlag`, value encoding), `registry.ts` (declared flags), `rollout.ts` (SHA-256 buckets), `scope.ts` (scopes and override targets, tenant guard), `view.ts` (`ScopedFeatures`: one scope's answers, resolution order, plan resolver), `service.ts` (`FeatureFlags`), `facade.ts` (`Feature`, `features()`).
+- `store/` (`types.ts` contract, `memory.ts`, `database.ts` over the two tables through `orm.ts`, the one audited `Model` cast).
+- `access.ts` (area of a request, deny-by-default permission check), `http/` (handlers, strict query and body parsers, views, RFC 9457 responses).
+- `screens.ts` + `messages.ts` (two read-only `table-timeline` screens, catalog labels), `events.ts`, `commands.ts` (`features:purge`), `provider.ts`, `installer.ts` + `install/stubs.ts`.
+- Tests: `test/helpers/app.ts` boots a real Application on SQLite or PGlite (runtime role for RLS); suites per area (`service`, `http`, `rls`, `provider`, `installer`, `access`, `units`, `types.test-d`).

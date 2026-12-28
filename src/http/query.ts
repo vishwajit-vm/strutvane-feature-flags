@@ -133,10 +133,7 @@ function scopeParam(value: string | undefined): OverrideScope | undefined {
 
 function single(params: URLSearchParams, allowed: readonly string[]): Map<string, string> {
   const values = new Map<string, string>()
-  let count = 0
   for (const [name, value] of params) {
-    count += 1
-    if (count > 10) bad('too many query parameters')
     if (!allowed.includes(name))
       bad(
         allowed.length === 0

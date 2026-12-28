@@ -71,11 +71,6 @@ export class FeatureFlagsServiceProvider extends ServiceProvider {
       repository.has(CONFIG_KEY) ? repository.get(CONFIG_KEY) : undefined,
     )
     this.#settings = settings
-    if (settings.store === 'memory' && app.environment.trim().toLowerCase() === 'production')
-      throw new FeatureFlagsError('feature_flags_invalid_config', {
-        message:
-          "config/feature-flags.ts: store 'memory' is for tests; production needs 'database' (FEATURE_FLAGS_STORE=database).",
-      })
     const tenancy = tenancyOn(app)
     const container = app.container
     // A singleton built on first use: the app's FeaturesProvider binds the flags in its own
@@ -145,6 +140,12 @@ export class FeatureFlagsServiceProvider extends ServiceProvider {
 
   override boot(app: Application): void {
     const settings = this.#settings ?? resolveSettings(undefined)
+    // In boot(): APP_ENV is only known once the app's config has loaded.
+    if (settings.store === 'memory' && app.environment.trim().toLowerCase() === 'production')
+      throw new FeatureFlagsError('feature_flags_invalid_config', {
+        message:
+          "config/feature-flags.ts: store 'memory' is for tests; production needs 'database' (FEATURE_FLAGS_STORE=database).",
+      })
     const logger = app.make(LoggerToken).child({ module: 'feature-flags' })
     const service = app.make(FeatureFlagsToken)
     if (service.registry.size === 0)
@@ -160,8 +161,12 @@ export class FeatureFlagsServiceProvider extends ServiceProvider {
             hint: 'Run node strut migrate (node strut install:feature-flags writes its migration).',
           })
     }
-    if (!settings.screens) return
     const container = app.container
+    if (settings.routes && !container.has(PermissionProviderToken))
+      logger.warn('feature-flags: no permission provider; every admin request is refused', {
+        hint: 'Install @strutvane/auth (or bind PermissionProviderToken) and grant feature_flags.view / feature_flags.update.',
+      })
+    if (!settings.screens) return
     if (!container.has(ScreenRegistryToken)) {
       logger.info('feature-flags: no screen registry; the admin screens are skipped', {})
       return

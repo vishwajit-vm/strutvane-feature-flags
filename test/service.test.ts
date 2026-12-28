@@ -89,6 +89,33 @@ describe.each(engines)('resolution (%s)', (engine) => {
     expect(Number(rows[0]?.['n'])).toBe(0)
   })
 
+  it('keeps one override when two writers set the same new key at once', async () => {
+    const t = await flagsApp({ engine })
+    await t.as(undefined, async (flags) => {
+      const results = await Promise.allSettled([
+        flags.set(theme, { scope: 'user', user: 'race' }, 'blue'),
+        flags.set(theme, { scope: 'user', user: 'race' }, 'green'),
+        flags.set(theme, { scope: 'user', user: 'race' }, 'blue'),
+      ])
+      expect(results.every((r) => r.status === 'fulfilled')).toBe(true)
+      expect(['blue', 'green']).toContain(await flags.value(theme, { user: 'race' }))
+    })
+    const rows = await t.raw(sqlCount())
+    expect(Number(rows[0]?.['n'])).toBe(1)
+  })
+
+  it('purges in batches beyond one page of rows', async () => {
+    const t = await flagsApp({ engine })
+    await t.as(undefined, async (flags) => {
+      for (let user = 0; user < 520; user += 1)
+        await flags.activate(newCheckout, { scope: 'user', user })
+    })
+    await t.raw(sqlRename('new-checkout', 'gone'))
+    const result = await t.as(undefined, (flags) => flags.purge())
+    expect(result.removed).toBe(520)
+    expect(Number((await t.raw(sqlCount()))[0]?.['n'])).toBe(0)
+  })
+
   it('emits changed and cleared events with the tenant, and none for a no-op forget', async () => {
     const t = await flagsApp({ engine, tenancy: true })
     await t.as(TENANT_A, async (flags) => {
