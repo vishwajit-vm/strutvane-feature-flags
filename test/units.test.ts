@@ -4,7 +4,7 @@
  * the event helper.
  */
 import { uuidv7 } from '@strutvane/framework/core'
-import fc from 'fast-check'
+import * as fc from 'fast-check'
 import { describe, expect, it } from 'vitest'
 import { accepts, decodeValue, defineFlag, encodeValue } from '../src/define.ts'
 import { FeatureFlagsError, issue, isTenantRequired, isUniqueViolation } from '../src/errors.ts'
@@ -126,8 +126,8 @@ describe('rollouts', () => {
     expect(bucketOf('ab', 'user', 'c')).not.toBe(bucketOf('a', 'user', 'bc'))
   })
 
-  it('is monotonic: raising the percent only adds keys', () => {
-    fc.assert(
+  it('is monotonic: raising the percent only adds keys', async () => {
+    await fc.assert(
       fc.property(
         fc.string({ minLength: 1, maxLength: 20 }),
         fc.integer({ min: 0, max: 99 }),
@@ -164,7 +164,7 @@ describe('rollouts', () => {
     expect(Math.abs(counts.none / 20_000 - 0.5)).toBeLessThan(0.02)
   })
 
-  it('answers nothing without a key or a rollout; 0% is always off, 100% always on', () => {
+  it('answers nothing without a key or a rollout; 0% is always off, 100% always on', async () => {
     const none = defineFlag('none', { default: true })
     expect(rolloutValue(none, scope('1'))).toBeUndefined()
     const byTenant = defineFlag('t', { default: false, rollout: { by: 'tenant', percent: 100 } })
@@ -172,7 +172,7 @@ describe('rollouts', () => {
     expect(rolloutValue(byTenant, scope(undefined, TENANT_A))).toBe(true)
     expect(rolloutValue(byTenant, scope(undefined, TENANT_A.toUpperCase()))).toBe(true)
     const zero = defineFlag('z', { default: false, rollout: { by: 'user', percent: 0 } })
-    fc.assert(fc.property(fc.string(), (key) => rolloutValue(zero, scope(key)) === false))
+    await fc.assert(fc.property(fc.string(), (key) => rolloutValue(zero, scope(key)) === false))
   })
 })
 
@@ -266,8 +266,8 @@ describe('scopes and targets', () => {
     expect(() => checkTarget({ scope: 'plan' } as never, plain)).toThrow(/invalid/)
   })
 
-  it('fuzz: never accepts a user id outside the allowed shape', () => {
-    fc.assert(
+  it('fuzz: never accepts a user id outside the allowed shape', async () => {
+    await fc.assert(
       fc.property(fc.string({ maxLength: 200 }), (raw) => {
         try {
           const checked = checkScope({ user: raw }, { tenancy: false, plans: null })
@@ -331,8 +331,8 @@ describe('query and body parsers', () => {
     expect(overrideIdParam('01937e2a-0000-4000-8000-00000000000a')).toBeUndefined()
   })
 
-  it('fuzz: query parsers either parse or throw invalid_query, never anything else', () => {
-    fc.assert(
+  it('fuzz: query parsers either parse or throw invalid_query, never anything else', async () => {
+    await fc.assert(
       fc.property(fc.string({ maxLength: 120 }), (raw) => {
         for (const parse of [
           parseFlagListQuery,
@@ -351,8 +351,8 @@ describe('query and body parsers', () => {
     )
   })
 
-  it('fuzz: the body parser either parses or lists issues', () => {
-    fc.assert(
+  it('fuzz: the body parser either parses or lists issues', async () => {
+    await fc.assert(
       fc.property(fc.jsonValue(), (raw) => {
         try {
           const body = parseOverrideBody(raw)
