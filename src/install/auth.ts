@@ -32,8 +32,7 @@ const EXCLUDE_ARRAY = /(?:\bwildcardExclude\b|(["'`])wildcardExclude\1)\s*:\s*\[
  * const result: ExcludeResult = { source: '…' }
  */
 export type ExcludeResult =
-  | { readonly source: string }
-  | { readonly refused: 'unknown_shape' | 'action_wildcard' }
+  { readonly source: string } | { readonly refused: 'unknown_shape' | 'action_wildcard' }
 
 /**
  * `source` with `resource` in its `wildcardExclude` list (the same source when it is already

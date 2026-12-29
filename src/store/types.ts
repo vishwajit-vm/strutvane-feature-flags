@@ -20,8 +20,7 @@ import type { OverrideScope } from '../scope.ts'
  * const place: Place = { table: 'tenant', tenant: '0193…' }
  */
 export type Place =
-  | { readonly table: 'global' }
-  | { readonly table: 'tenant'; readonly tenant: string }
+  { readonly table: 'global' } | { readonly table: 'tenant'; readonly tenant: string }
 
 /**
  * One stored override, as the store and the admin API show it. `value` is the stored encoding
