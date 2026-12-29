@@ -61,15 +61,21 @@ export interface TableClash {
 }
 
 /**
- * Why the install stopped: a clash (`feature_flags_table_clash`) or a file that couldn't be read
- * (`feature_flags_scan_failed`). The message names the table and file and says how to fix it.
+ * Why the install stopped: a clash (`feature_flags_table_clash`), a file that couldn't be read
+ * (`feature_flags_scan_failed`), a `config/tenancy.ts` the installer can't read as text
+ * (`feature_flags_tenancy_unreadable`) or an existing migration that contradicts the app's tenancy
+ * (`feature_flags_tenancy_mismatch`). The message names the table or file and says how to fix it.
  *
  * @example
  * if (error instanceof FeatureFlagsInstallError) log(error.message)
  */
 export class FeatureFlagsInstallError extends Error {
   override readonly name = 'FeatureFlagsInstallError'
-  readonly code: 'feature_flags_table_clash' | 'feature_flags_scan_failed'
+  readonly code:
+    | 'feature_flags_table_clash'
+    | 'feature_flags_scan_failed'
+    | 'feature_flags_tenancy_unreadable'
+    | 'feature_flags_tenancy_mismatch'
 
   constructor(code: FeatureFlagsInstallError['code'], message: string, cause?: unknown) {
     super(message, cause === undefined ? undefined : { cause })

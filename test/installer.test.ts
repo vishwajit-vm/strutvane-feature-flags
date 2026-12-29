@@ -2,7 +2,7 @@
  * The installer through the framework's real installer kit (staged, transactional writes), on a
  * skeleton-shaped app: what it writes, tenancy detection, idempotence, and a clean uninstall.
  */
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { replayInSandbox } from '@strutvane/framework/database'
 import { checkIdempotent, runInstaller } from '@strutvane/framework/devkit'
@@ -106,6 +106,104 @@ describe('installer', () => {
     const forced = skeleton(false)
     await runInstaller(installer, { projectRoot: forced, answers: { tenancy: true } })
     expect(read(forced, MIGRATION_PATH)).toContain('tenant_feature_flag_overrides')
+  })
+
+  describe('teams apps made by create-strutvane (acceptance A-15, A-16)', () => {
+    /** What create-strutvane 0.5.7 writes for `--teams`: JSON, quoted keys. */
+    const INSTALLER_TENANCY = `// Teams: each customer company sees only its own data.
+// "resolver": how a request picks its team (the in-app team switcher, or the subdomain).
+export default {
+  "enabled": true,
+  "column": "tenant_id",
+  "resolver": "session"
+}
+`
+    function teamsApp(): string {
+      const root = skeleton()
+      writeFileSync(join(root, 'config', 'tenancy.ts'), INSTALLER_TENANCY)
+      return root
+    }
+
+    /** The installer's own error under the devkit's wrapper. */
+    async function refusal(run: Promise<unknown>): Promise<FeatureFlagsInstallError> {
+      const failed = await run.then(
+        () => undefined,
+        (error: unknown) => error,
+      )
+      const cause = (failed as { readonly cause?: unknown } | undefined)?.cause
+      if (cause instanceof FeatureFlagsInstallError) return cause
+      throw new Error(`the install was not refused by the installer: ${String(failed)}`)
+    }
+
+    it('reads the quoted "enabled": true and writes the tenant table, saying so', async () => {
+      const root = teamsApp()
+      const result = await runInstaller(installer, { projectRoot: root })
+      expect(read(root, MIGRATION_PATH)).toContain('tenant_feature_flag_overrides')
+      expect(result.messages.map((m) => m.message).join('\n')).toContain(
+        'Tenancy is on: team and per-team user overrides get their own table with the tenant column tenant_id',
+      )
+    })
+
+    it.each([
+      ['installing again', {}],
+      ['installing again with --tenancy', { tenancy: true }],
+    ])(
+      '%s over a global migration refuses with the fix and changes nothing',
+      async (_n, answers) => {
+        const root = teamsApp()
+        const wrong = migrationSource(false)
+        writeFileSync(join(root, MIGRATION_PATH), wrong)
+        const error = await refusal(runInstaller(installer, { projectRoot: root, answers }))
+        expect(error.code).toBe('feature_flags_tenancy_mismatch')
+        expect(error.message).toContain(`${MIGRATION_PATH} was written without a tenant column`)
+        expect(error.message).toContain('tenancy is on with the tenant column tenant_id')
+        expect(error.message).toContain(`delete ${MIGRATION_PATH}`)
+        expect(error.message).toContain('node strut install:feature-flags --tenancy')
+        expect(error.message).toContain('node strut migrate:rollback')
+        expect(read(root, MIGRATION_PATH)).toBe(wrong)
+        expect(existsSync(join(root, CONFIG_PATH))).toBe(false)
+        expect(read(root, 'bootstrap/providers.ts')).toBe(PROVIDERS)
+        // The fix it gives works: without the file, --tenancy writes the tenant table.
+        rmSync(join(root, MIGRATION_PATH))
+        await runInstaller(installer, { projectRoot: root, answers: { tenancy: true } })
+        expect(read(root, MIGRATION_PATH)).toContain('tenant_feature_flag_overrides')
+      },
+    )
+
+    it('refuses a tenant migration in an app without tenancy, or with another column', async () => {
+      const off = skeleton(false)
+      writeFileSync(join(off, MIGRATION_PATH), migrationSource(true))
+      const error = await refusal(runInstaller(installer, { projectRoot: off }))
+      expect(error.code).toBe('feature_flags_tenancy_mismatch')
+      expect(error.message).toContain('with the tenant column tenant_id, but tenancy is off')
+      expect(error.message).toContain('--no-tenancy')
+      const other = skeleton(true, 'team_id')
+      writeFileSync(join(other, MIGRATION_PATH), migrationSource(true, 'tenant_id'))
+      const column = await refusal(runInstaller(installer, { projectRoot: other }))
+      expect(column.message).toContain('tenancy is on with the tenant column team_id')
+    })
+
+    it('installing again over a matching migration still changes nothing', async () => {
+      const root = teamsApp()
+      await runInstaller(installer, { projectRoot: root })
+      const first = read(root, MIGRATION_PATH)
+      expect(await checkIdempotent(installer, { projectRoot: root })).toEqual([])
+      expect(read(root, MIGRATION_PATH)).toBe(first)
+    })
+
+    it('refuses an unreadable config/tenancy.ts unless an answer settles it', async () => {
+      const root = skeleton()
+      writeFileSync(
+        join(root, 'config', 'tenancy.ts'),
+        "export default { enabled: process.env['TEAMS'] === 'on' }\n",
+      )
+      const error = await refusal(runInstaller(installer, { projectRoot: root }))
+      expect(error.code).toBe('feature_flags_tenancy_unreadable')
+      expect(error.message).toContain('install:feature-flags --tenancy, or --no-tenancy')
+      expect(existsSync(join(root, MIGRATION_PATH))).toBe(false)
+      await runInstaller(installer, { projectRoot: root, answers: { tenancy: false } })
+      expect(read(root, MIGRATION_PATH)).not.toContain('tenant_feature_flag_overrides')
+    })
   })
 
   it('uses the app’s tenant column; the migration replays, internal, with per-tenant uniqueness', async () => {
