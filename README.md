@@ -1,6 +1,10 @@
 # strutvane-feature-flags
 
-> **Status: 0.1 in development** (branch `feat/feature-flags-0.1`, not on npm yet). Design: hub [RFC-0034](https://github.com/vishwajit-vm/strutvane/blob/main/docs/rfcs/0034-feature-flags.md) (draft).
+[![npm](https://img.shields.io/npm/v/@strutvane/feature-flags)](https://www.npmjs.com/package/@strutvane/feature-flags)
+
+**npm:** [`@strutvane/feature-flags`](https://www.npmjs.com/package/@strutvane/feature-flags) · **Changelog:** [CHANGELOG.md](CHANGELOG.md) · **Docs:** [strutvane-docs.vercel.app](https://strutvane-docs.vercel.app/)
+
+> **Status:** 0.1.0 is released on npm; changes are listed in the [CHANGELOG](CHANGELOG.md). Design: hub [RFC-0034](https://github.com/vishwajit-vm/strutvane/blob/main/docs/rfcs/0034-feature-flags.md) (draft).
 
 **Feature flags** for [Strutvane](https://github.com/vishwajit-vm/strutvane) apps, in the spirit of Laravel Pennant: typed flags declared in code, turned on per user, team (tenant), plan or for everyone, with stable percentage rollouts.
 
