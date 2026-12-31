@@ -7,7 +7,7 @@
 | | |
 |---|---|
 | Package | `@strutvane/feature-flags` |
-| Needs | `@strutvane/framework` `^0.5.0` (peer) |
+| Needs | `@strutvane/framework` `^0.5.0 || ^0.6.0` (peer) |
 | License | MIT |
 
 ## What you get
