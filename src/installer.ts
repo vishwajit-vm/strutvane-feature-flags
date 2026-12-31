@@ -9,7 +9,10 @@
  *    `app/providers/features.provider.ts` (binds the list), never overwriting yours;
  * 2. writes the migration (fixed name: installing twice never makes a second copy), with the tenant
  *    table when the app has tenancy (`--tenancy` / `--no-tenancy`, else `config/tenancy.ts` saying
- *    `enabled: true`);
+ *    `enabled: true`, the key quoted or not: create-strutvane writes JSON, acceptance A-16). It
+ *    refuses, before anything is staged, when that file sets tenancy in code text can't read and no
+ *    answer settles it, and when an existing migration contradicts the app's tenancy (with the
+ *    exact fix; acceptance A-15);
  * 3. adds `FEATURE_FLAGS_STORE=database` to `.env` and `.env.example`;
  * 4. lists `FeaturesProvider` and `FeatureFlagsServiceProvider` in `bootstrap/providers.ts` and
  *    `featureFlags` in `config/index.ts` (the devkit's `AppPatcher`: a file it doesn't recognise is
@@ -30,7 +33,7 @@
  */
 import type { DevkitInstallContext, DevkitInstaller } from '@strutvane/framework/devkit'
 import { excludeResource } from './install/auth.ts'
-import { assertNoTableClash } from './install/clash.ts'
+import { assertNoTableClash, FeatureFlagsInstallError } from './install/clash.ts'
 import {
   CONFIG_PATH,
   CONFIG_SOURCE,
@@ -41,6 +44,15 @@ import {
   MIGRATION_PATH,
   migrationSource,
 } from './install/stubs.ts'
+import {
+  decideTenancy,
+  migrationMismatch,
+  mismatchFix,
+  TENANCY_CONFIG_PATH,
+  type TenancyDecision,
+  tenancyFromText,
+  unreadableFix,
+} from './install/tenancy.ts'
 
 const PROVIDER = {
   specifier: '@strutvane/feature-flags/provider',
@@ -51,6 +63,8 @@ const APP_PROVIDER = {
   name: 'FeaturesProvider',
 }
 const CONFIG = { specifier: './feature-flags.ts', name: 'featureFlags' }
+/** The command that runs this installer (named in the fixes it prints). */
+const COMMAND = 'install:feature-flags'
 const ENV_KEYS = ['FEATURE_FLAGS_STORE'] as const
 const AUTH_CONFIG = 'config/auth.ts'
 /** The resource of the default permissions (`feature_flags.view`, `feature_flags.update`). */
@@ -68,15 +82,25 @@ export const installer: DevkitInstaller = {
   async install(ctx: DevkitInstallContext): Promise<void> {
     // First, before anything is staged: a clash refuses the whole install (fail closed).
     await assertNoTableClash(ctx.projectRoot, [MIGRATION_PATH])
+    // Tenancy decides the migration: decided (or refused) before anything is staged.
+    const decision = await tenancyOf(ctx)
     await writeOnce(ctx, CONFIG_PATH, CONFIG_SOURCE)
     await writeOnce(ctx, FEATURES_PATH, FEATURES_SOURCE)
     await writeOnce(ctx, FEATURES_PROVIDER_PATH, FEATURES_PROVIDER_SOURCE)
-    if (!(await ctx.fs.exists(MIGRATION_PATH))) {
-      const { tenancy, column } = await tenancyOf(ctx)
-      await ctx.fs.write(MIGRATION_PATH, migrationSource(tenancy, column))
+    if (await ctx.fs.exists(MIGRATION_PATH)) {
+      // Installing again keeps the file, but never a migration that contradicts the app's tenancy
+      // (A-15): team overrides would land in the global table, visible to every team.
+      const mismatch = migrationMismatch(await ctx.fs.read(MIGRATION_PATH), decision)
+      if (mismatch !== undefined)
+        throw new FeatureFlagsInstallError(
+          'feature_flags_tenancy_mismatch',
+          mismatchFix({ path: MIGRATION_PATH, command: COMMAND, decision, ...mismatch }),
+        )
+    } else {
+      await ctx.fs.write(MIGRATION_PATH, migrationSource(decision.tenancy, decision.column))
       ctx.log.info(
-        tenancy
-          ? `Tenancy is on: team and per-team user overrides get their own table with the tenant column ${column} (and row-level security on PostgreSQL).`
+        decision.tenancy
+          ? `Tenancy is on: team and per-team user overrides get their own table with the tenant column ${decision.column} (and row-level security on PostgreSQL).`
           : 'Tenancy is off: overrides are for everyone, a plan or a user. If the app has teams, run install:feature-flags --tenancy before migrating.',
       )
     }
@@ -143,21 +167,19 @@ async function writeOnce(ctx: DevkitInstallContext, path: string, source: string
 
 /**
  * Does the app use tenancy, and with which column? An explicit answer (`--tenancy` /
- * `--no-tenancy`) wins; otherwise `config/tenancy.ts` saying `enabled: true`, and its `column`
- * (default `tenant_id`). Comments are ignored: the skeleton's own comment mentions `enabled: true`
- * in prose.
+ * `--no-tenancy`) wins; otherwise `config/tenancy.ts` read as text (quoted or bare keys, comments
+ * ignored: `install/tenancy.ts`), and its `column` (default `tenant_id`). Refuses when neither can
+ * say.
  */
-async function tenancyOf(
-  ctx: DevkitInstallContext,
-): Promise<{ readonly tenancy: boolean; readonly column: string }> {
-  const exists = await ctx.fs.exists('config/tenancy.ts')
-  const code = exists
-    ? (await ctx.fs.read('config/tenancy.ts'))
-        .replace(/\/\*[\s\S]*?\*\//g, '')
-        .replace(/(^|[^:'"])\/\/.*$/gm, '$1')
-    : ''
-  const column = /\bcolumn\s*:\s*['"]([a-z][a-z0-9_]{0,62})['"]/.exec(code)?.[1] ?? 'tenant_id'
-  const answer = ctx.answers['tenancy']
-  const tenancy = typeof answer === 'boolean' ? answer : /\benabled\s*:\s*true\b/.test(code)
-  return { tenancy, column }
+async function tenancyOf(ctx: DevkitInstallContext): Promise<TenancyDecision> {
+  const source = (await ctx.fs.exists(TENANCY_CONFIG_PATH))
+    ? await ctx.fs.read(TENANCY_CONFIG_PATH)
+    : undefined
+  const decision = decideTenancy(ctx.answers['tenancy'], tenancyFromText(source))
+  if ('unreadable' in decision)
+    throw new FeatureFlagsInstallError(
+      'feature_flags_tenancy_unreadable',
+      unreadableFix(decision, COMMAND),
+    )
+  return decision
 }
