@@ -8,7 +8,7 @@ Project memory for Claude Code in this repository. Keep it short, accurate and c
 
 ## What this repo is
 
-Typed feature flags for Strutvane apps (Laravel Pennant): flags declared in code (`defineFlag`: boolean or variants), overrides per user, tenant, plan or globally in the database, deterministic percentage rollouts, per-request caching, a client and an admin JSON API, admin screens through the framework's screen registry, change events and `features:purge`. An **add-on**: depends only on `@strutvane/framework` (peer + dev, `^0.5.0`; dev pinned to 0.5.8) through its public subpaths, never on another add-on. Design: hub RFC-0034 (accepted in hub#92, decision #163).
+Typed feature flags for Strutvane apps (Laravel Pennant): flags declared in code (`defineFlag`: boolean or variants), overrides per user, tenant, plan or globally in the database, deterministic percentage rollouts, per-request caching, a client and an admin JSON API, admin screens through the framework's screen registry, change events and `features:purge`. An **add-on**: depends only on `@strutvane/framework` (peer + dev, `^0.5.0`; dev pinned to 0.8.0) through its public subpaths, never on another add-on. Design: hub RFC-0034 (accepted in hub#92, decision #163).
 
 ## Status
 
