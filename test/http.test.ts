@@ -306,6 +306,9 @@ describe('admin: overrides', () => {
       body: { scope: 'user', id: '42', value: 'green' },
     })
     expect(same.body['meta']).toEqual({ previous: 'green', changed: false })
+    // Framework 0.7 stamps rows from the app clock (RFC-0042 E2), 0.5/0.6 from the system clock:
+    // moving the fake clock keeps the stamp away from the boot time on both.
+    t.clock.advance(60_000)
     const globalPut = await t.json('PUT', `${BASE}/admin/flags/new-checkout/overrides`, {
       actor: editor,
       body: { scope: 'global', value: true },
