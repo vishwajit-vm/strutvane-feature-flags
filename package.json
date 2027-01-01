@@ -1,6 +1,6 @@
 {
   "name": "@strutvane/feature-flags",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "description": "Typed feature flags for Strutvane apps, like Laravel Pennant: flags declared in code (boolean or variants), overrides per user, tenant, plan or globally, deterministic percentage rollouts, a deny-by-default admin API and admin screens.",
   "keywords": [
     "strutvane",
